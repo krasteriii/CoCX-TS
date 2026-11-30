@@ -29,7 +29,7 @@ const HELPERS = new Map([
 	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
 	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", BUILTINS],
 	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS], ["describeType", BUILTINS],
-	["IllegalOperationError", BUILTINS], ["NumberFormatter", BUILTINS], ["Log", BUILTINS], ["ILogger", BUILTINS],
+	["IllegalOperationError", BUILTINS], ["NumberFormatter", BUILTINS], ["Log", BUILTINS], ["ILogger", BUILTINS], ["Proxy", BUILTINS],
 	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
 ]);
 
@@ -37,7 +37,7 @@ const HELPERS = new Map([
 export const LOAD_ORDER_MODULE = "all.ts";
 /** AS3 names the converter maps to a helper of the same name. ILogger is a type only, so it's not here: see mapType. */
 const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "describeType", "XML", "XMLList",
-	"IllegalOperationError", "NumberFormatter", "Log"]);
+	"IllegalOperationError", "NumberFormatter", "Log", "Proxy"]);
 
 /**
  * The E4X methods of XML and XMLList (src/as3/xml.ts), by the type they return.
@@ -435,7 +435,8 @@ class Emitter {
 		const names = new Set(mods.map((m) => m.name));
 		if (override) names.add("override");
 		for (const m of mods) {
-			if (!["public", "private", "protected", "internal", "static", "override", "final", "native", "virtual", "dynamic"].includes(m.name)) {
+			// flash_proxy marks a Proxy subclass's handlers, which the Proxy helper calls as plain methods.
+			if (!["public", "private", "protected", "internal", "static", "override", "final", "native", "virtual", "dynamic", "flash_proxy"].includes(m.name)) {
 				this.diag(m.start, `Namespace modifier "${m.name}" was dropped`);
 			}
 		}
@@ -473,6 +474,7 @@ class Emitter {
 				this.edits.replace(t.start, t.end, def.name);
 				bases.push(def.name);
 			}
+			else if (AS3_GLOBAL_HELPERS.has(t.name)) this.edits.replace(t.start, t.end, this.useHelper(t.name));
 			else this.diag(t.start, `Unknown base class "${t.name}"`);
 		}
 		const implemented: string[] = [];
@@ -547,7 +549,9 @@ class Emitter {
 		if (!fn.body) return;
 		// AS3 calls super() implicitly; TypeScript requires it to be written, before anything else.
 		const callsSuper = fn.body.body.some((s) => s.kind === "ExprStmt" && s.expr.kind === "Call" && s.expr.callee.kind === "Super");
-		if (isConstructor && this.corpus.superclass(cls) && !callsSuper) this.edits.insert(fn.body.start + 1, " super();");
+		// Any base but Object, whose clause classDecl drops: a game class, a helper such as Proxy, or an unknown one.
+		const base = cls.decl.extends[0];
+		if (isConstructor && base && base.name !== "Object" && !callsSuper) this.edits.insert(fn.body.start + 1, " super();");
 		this.body(fn, ctx);
 		const member = fn.name ? cls.members.get(fn.name.name) : undefined;
 		if (isStatic && member && isForwarded(member) && !m.modifiers.some((x) => x.name === "private")) this.instanceForwarder(m, cls);

@@ -194,6 +194,22 @@ test("every E4X expression the game uses converts, and the XML files it loads pa
 	}
 });
 
+test("DefaultDict, the flags table, converts and reads unset flags as 0", { skip }, async () => {
+	const converted = convertFile(corpus(), corpus().files.get("classes/DefaultDict.as")!);
+	assert.deepEqual(converted.diagnostics, []);
+	const js = stripTypeScriptTypes(converted.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { DefaultDict } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	const flags = new DefaultDict();
+	assert.equal(flags[212], 0);
+	flags[212]++;
+	flags[211] = 1;
+	assert.equal(flags[212], 1);
+	flags[211] = 0;
+	assert.equal(flags[211], 0, "setting the default back forgets the flag");
+	assert.equal(flags.length, 3500, "Saves loops over flags up to MAX_FLAG_VALUE through length");
+	assert.ok(12345 in flags);
+});
+
 test("converted Bazaar.as matches the hand port", { skip }, () => {
 	const converted = convertFile(corpus(), corpus().files.get("classes/Scenes/Places/Bazaar.as")!);
 	assert.deepEqual(converted.diagnostics, [], "nothing in Bazaar.as is left to convert by hand");
