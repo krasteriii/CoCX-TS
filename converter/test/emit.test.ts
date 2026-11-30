@@ -332,6 +332,107 @@ test("[Embed] fields become classes that name the file by its path in the upstre
 	assert.ok(new Assets.aiko() instanceof Assets.aiko, "and can be instantiated, as CoCLoader does while loading");
 });
 
+test("a Dictionary becomes a Map, which looks keys up by identity as AS3 does", async () => {
+	// The shapes of upstream's ItemType.as (string ids), ExplorationEngine.as and AlchemyExtraction.as (object keys).
+	const sources: [string, string][] = [["classes/Library.as", `package classes {
+	import flash.utils.Dictionary;
+
+	public class Library {
+		private static var BY_ID:Dictionary = new Dictionary();
+		public var seen:Dictionary = new Dictionary(true);
+
+		public static function register(id:String, item:Object):void {
+			if (id in BY_ID) trace("duplicate " + id);
+			BY_ID[id] = item;
+		}
+
+		public static function lookup(id:String):Object {
+			return BY_ID[id] || null;
+		}
+
+		public static function library():Dictionary {
+			return BY_ID;
+		}
+
+		public function visit(o:Object):int {
+			if (!(o in seen)) seen[o] = 0;
+			seen[o]++;
+			seen[o] += 10;
+			return seen[o];
+		}
+
+		public function forget(o:Object):void {
+			delete seen[o];
+		}
+
+		public function ids():Array {
+			var r:Array = [];
+			for (var id:String in library()) r.push(id);
+			return r;
+		}
+
+		public function items():Array {
+			var r:Array = [];
+			for each (var item:Object in BY_ID) r.push(item);
+			return r;
+		}
+
+		public function later():void {
+			setTimeout(trace, 0, "later");
+		}
+
+		public function unconverted(d:Dictionary):void {
+			var copy:Object = d;
+			var n:int = d.length;
+			trace(d["x"] = 1);
+			d[next()] += 2;
+		}
+
+		private function next():String { return "k"; }
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const library = convertFile(corpus, corpus.files.get("classes/Library.as")!);
+	has("private static BY_ID:Map<any, any> = new Map();", library);
+	has("seen:Map<any, any> = new Map();", library);
+	has(`if (Library.BY_ID.has(id)) trace("duplicate " + id);`, library);
+	has("Library.BY_ID.set(id, item);", library);
+	has("return Library.BY_ID.get(id) || null;", library);
+	has("if (!(this.seen.has(o))) this.seen.set(o, 0);", library);
+	has("this.seen.set(o, this.seen.get(o) + 1);", library);
+	has("this.seen.set(o, this.seen.get(o) + 10);", library);
+	has("this.seen.delete(o);", library);
+	has("for (var id of Library.library().keys())", library);
+	has("for (var item of eachValue<any>(Library.BY_ID))", library);
+	has(`setTimeout(trace, 0, "later");`, library);
+	// What reads it as an object can't be followed, and Map.set returns the map rather than the value.
+	assert.deepEqual(library.diagnostics.map((d) => [d.line, d.message]), [
+		[49, 'Dictionary stored as "Object" is not converted yet'],
+		[50, "Property access on a Dictionary is not converted yet"],
+		[51, "A Dictionary write used as a value is not converted yet"],
+		[52, "Compound assignment to a Dictionary entry is not converted yet"],
+	]);
+	assert.doesNotThrow(() => stripTypeScriptTypes(library.code));
+	const js = stripTypeScriptTypes(library.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Library } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	const sword = { name: "sword" };
+	Library.register("sword", sword);
+	Library.register("shield", { name: "shield" });
+	assert.equal(Library.lookup("sword"), sword);
+	assert.equal(Library.lookup("toString"), null, "no inherited entries, as in a Dictionary");
+	const lib = new Library();
+	assert.deepEqual(lib.ids(), ["sword", "shield"]);
+	assert.deepEqual(lib.items().map((i: { name: string }) => i.name), ["sword", "shield"]);
+	// Two objects are two keys. An object would have turned both into "[object Object]".
+	const a = {};
+	const b = {};
+	assert.equal(lib.visit(a), 11);
+	assert.equal(lib.visit(a), 22);
+	assert.equal(lib.visit(b), 11);
+	lib.forget(a);
+	assert.equal(lib.visit(a), 11);
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);

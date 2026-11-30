@@ -60,16 +60,24 @@ const JS_GLOBALS = new Set([
 	"RangeError", "ReferenceError", "SyntaxError", "EvalError", "JSON", "isNaN", "isFinite", "parseInt",
 	"parseFloat", "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "escape",
 	"unescape", "NaN", "Infinity", "undefined", "Function",
+	// flash.utils, with the same arguments: a function, a delay in ms, and what to call it with.
+	"setTimeout",
 ]);
 
-/** AS3 built-in types and their TypeScript spelling. `int` and `uint` stay as imported aliases. */
+/**
+ * AS3 built-in types and their TypeScript spelling. `int` and `uint` stay as imported aliases.
+ * flash.utils.Dictionary is a Map: both look keys up by identity, where an object would turn
+ * them into strings. Its reads and writes are rewritten; see dictionaryWrite.
+ * shortcut: a Map keeps 1 and "1" apart, where AS3 makes them one entry. Each upstream Dictionary
+ * uses keys of one type; one that mixes them needs a Map subclass that normalizes keys as AS3 does.
+ */
 const TYPE_NAMES = new Map([
 	["*", "any"], ["void", "void"], ["Number", "number"], ["Boolean", "boolean"], ["String", "string"],
 	["Object", "any"], ["Array", "any[]"], ["Function", "Function"], ["Class", "any"], ["Date", "Date"],
-	["RegExp", "RegExp"], ["Error", "Error"],
+	["RegExp", "RegExp"], ["Error", "Error"], ["Dictionary", "Map<any, any>"],
 ]);
 
-const BUILTIN_TYPES = new Set(["int", "uint", "Number", "Boolean", "String", "Object", "Array", "Function", "Class", "*", "void", "Date", "RegExp", "Error"]);
+const BUILTIN_TYPES = new Set(["int", "uint", "Number", "Boolean", "String", "Object", "Array", "Function", "Class", "*", "void", "Date", "RegExp", "Error", "Dictionary"]);
 
 /** A resolved type: an AS3 built-in type name, a class, or unknown. */
 type Ty = string | ClassInfo | null;
@@ -706,8 +714,10 @@ class Emitter {
 				this.nestedFunction(s, ctx);
 				return;
 			case "ExprStmt":
+				if (!this.dictionaryWrite(s.expr, ctx, true)) this.expr(s.expr, ctx);
+				return;
 			case "Throw":
-				this.expr(s.kind === "ExprStmt" ? s.expr : s.arg, ctx);
+				this.expr(s.arg, ctx);
 				return;
 			case "If":
 				this.expr(s.test, ctx);
@@ -842,6 +852,12 @@ class Emitter {
 			this.edits.replace(s.keyword.start, s.keyword.end, "for");
 			this.edits.replace(s.head.start, s.head.end, `(${left} of ${this.useHelper("eachValue")}${typeArg}(${right}))`);
 		}
+		else if (this.isDictionary(s.right, ctx)) {
+			// A Dictionary's keys keep their type, as in AS3, so int keys need no warning.
+			const left = this.edits.take(this.src, s.left.start, s.left.end);
+			const right = this.edits.take(this.src, s.right.start, s.right.end);
+			this.edits.replace(s.head.start, s.head.end, `(${left} of ${isAtomic(s.right) ? right : `(${right})`}.keys())`);
+		}
 		else if (type && ["int", "uint", "Number"].includes(type.name)) {
 			this.diag(s.start, `for-in variable typed ${type.name} gets string keys in JavaScript`);
 		}
@@ -884,17 +900,22 @@ class Emitter {
 				return;
 			case "Unary":
 			case "Update":
-				this.operand(e.arg, ctx);
+				if (!this.dictionaryWrite(e, ctx, false)) this.operand(e.arg, ctx);
 				return;
 			case "Binary":
 				if (e.op === "is" || e.op === "as") this.isAs(e, ctx);
 				else {
 					this.operand(e.left, ctx);
 					this.operand(e.right, ctx);
+					if (e.op === "in" && this.isDictionary(e.right, ctx)) {
+						const key = this.edits.take(this.src, e.left.start, e.left.end);
+						const dict = this.edits.take(this.src, e.right.start, e.right.end);
+						this.edits.replace(e.start, e.end, `${isAtomic(e.right) ? dict : `(${dict})`}.has(${key})`);
+					}
 				}
 				return;
 			case "Assign":
-				this.assign(e, ctx);
+				if (!this.dictionaryWrite(e, ctx, false)) this.assign(e, ctx);
 				return;
 			case "Cond":
 				this.operand(e.test, ctx);
@@ -916,11 +937,17 @@ class Emitter {
 			case "Member":
 				this.operand(e.object, ctx);
 				if (e.op !== ".") this.diag(e.start, "E4X expressions are not converted yet");
+				// AS3 reads `d.name` as the entry "name"; on a Map it would be one of its own members.
+				else if (this.isDictionary(e.object, ctx)) this.diag(e.start, "Property access on a Dictionary is not converted yet");
 				return;
 			case "Index":
 				this.operand(e.object, ctx);
 				this.expr(e.index, ctx);
 				if (e.attribute) this.diag(e.start, "E4X expressions are not converted yet");
+				else if (this.isDictionary(e.object, ctx)) {
+					this.edits.replace(e.object.end, e.index.start, ".get(");
+					this.edits.replace(e.index.end, e.end, ")");
+				}
 				return;
 			case "TypeArgs":
 				this.diag(e.start, "Vector.<T> used as a value is not converted yet");
@@ -1002,6 +1029,47 @@ class Emitter {
 		this.edits.replace(e.start, e.end, `${left} = ${this.useHelper(slot as string)}(${left} ${e.op.slice(0, -1)} ${r})`);
 	}
 
+	private isDictionary(e: A.Expr, ctx: Ctx): boolean {
+		return this.typeOf(e, ctx) === "Dictionary";
+	}
+
+	/**
+	 * `d[k] = v`, `d[k]++`, `d[k] += v` and `delete d[k]` on a Dictionary become `d.set(k, v)`,
+	 * `d.set(k, d.get(k) + 1)`, `d.set(k, d.get(k) + v)` and `d.delete(k)`. False if `e` is none
+	 * of those, for the caller to convert as usual.
+	 */
+	private dictionaryWrite(e: A.Expr, ctx: Ctx, isStatement: boolean): boolean {
+		const target = e.kind === "Assign" ? e.left : e.kind === "Update" || (e.kind === "Unary" && e.op === "delete") ? e.arg : null;
+		if (target?.kind !== "Index" || target.attribute || !this.isDictionary(target.object, ctx)) return false;
+		const { object, index } = target;
+		const value = e.kind === "Assign" ? e.right : null;
+		this.operand(object, ctx);
+		this.expr(index, ctx);
+		if (value) this.expr(value, ctx);
+		// Map.set returns the map and Map.delete whether the key was there, so only a whole statement keeps AS3's result.
+		// The write stays `d[k]`, which is still valid syntax.
+		if (!isStatement) {
+			this.diag(e.start, "A Dictionary write used as a value is not converted yet");
+			return true;
+		}
+		const op = e.kind === "Update" ? e.op[0] : e.kind === "Assign" && e.op !== "=" ? e.op.slice(0, -1) : null;
+		// `d[k] += v` reads the entry before writing it, so d and k appear twice.
+		if (op && !(isSideEffectFree(object) && (isSideEffectFree(index) || index.kind === "Literal"))) {
+			this.diag(e.start, "Compound assignment to a Dictionary entry is not converted yet");
+			return true;
+		}
+		const dict = this.edits.take(this.src, object.start, object.end);
+		const key = this.edits.take(this.src, index.start, index.end);
+		if (e.kind === "Unary") {
+			this.edits.replace(e.start, e.end, `${dict}.delete(${key})`);
+			return true;
+		}
+		let v = value ? this.edits.take(this.src, value.start, value.end) : "1";
+		if (op) v = `${dict}.get(${key}) ${op} ${value && !isAtomic(value) ? `(${v})` : v}`;
+		this.edits.replace(e.start, e.end, `${dict}.set(${key}, ${v})`);
+		return true;
+	}
+
 	private call(e: A.Call, ctx: Ctx): void {
 		this.expr(e.callee, ctx);
 		for (const a of e.args) this.expr(a, ctx);
@@ -1028,12 +1096,21 @@ class Emitter {
 			this.edits.replace(e.start, e.end, `new Array(${length}).fill(${dv === "NaN" ? "0" : dv})`);
 			return;
 		}
+		if (e.callee.kind === "Ident" && e.callee.name === "Dictionary") {
+			// Its one argument, weakKeys, only lets the garbage collector drop entries; a Map keeps them.
+			this.edits.replace(e.start, e.end, "new Map()");
+			return;
+		}
 		this.expr(e.callee, ctx);
 		for (const a of e.args ?? []) this.expr(a, ctx);
 	}
 
 	/** Wrap `e` in int() or uint() if storing it into a slot of type `slot` needs it. */
 	private coerce(e: A.Expr, slot: Ty, ctx: Ctx): void {
+		// Code reading the slot indexes it as an object, which a Map doesn't answer to, as Utils.values(o) does.
+		if (slot !== "Dictionary" && this.isDictionary(e, ctx)) {
+			this.diag(e.start, `Dictionary stored as "${typeof slot === "string" ? slot : slot?.name ?? "*"}" is not converted yet`);
+		}
 		if (!needsIntCoercion(slot, this.typeOf(e, ctx))) return;
 		const inner = this.edits.take(this.src, e.start, e.end);
 		this.edits.replace(e.start, e.end, `${this.useHelper(slot as string)}(${inner})`);
@@ -1102,7 +1179,8 @@ class Emitter {
 				return target ? this.resolveTy(target.fn.returnType, target.file) : null;
 			}
 			case "New":
-				return e.callee.kind === "Ident" ? this.corpus.resolveClass(e.callee.name, this.file) : null;
+				if (e.callee.kind !== "Ident") return null;
+				return e.callee.name === "Dictionary" ? "Dictionary" : this.corpus.resolveClass(e.callee.name, this.file);
 			case "Unary":
 				if (e.op === "!" || e.op === "delete") return "Boolean";
 				if (e.op === "~") return "int";
