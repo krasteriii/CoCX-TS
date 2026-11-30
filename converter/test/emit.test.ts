@@ -929,6 +929,40 @@ test("flash.net.navigateToURL and URLRequest become the runtime helpers, as valu
 	assert.equal(opened.opener, null, "the opened page can't reach back into the game");
 });
 
+test("flash.system.Security becomes the runtime helper", async (t) => {
+	// The shapes of DebugInfo and ImageManager's constructor.
+	const sources: [string, string][] = [["classes/Sandbox.as", `package classes {
+	import flash.system.Security;
+
+	public class Sandbox {
+		public static function describe():String {
+			return "Current Sandbox mode: " + Security.sandboxType;
+		}
+
+		public static function readsLocalFiles():Boolean {
+			return Security.sandboxType != Security.REMOTE;
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const sandbox = convertFile(corpus, corpus.files.get("classes/Sandbox.as")!);
+	assert.deepEqual(sandbox.diagnostics, []);
+	has(`import { registerClass, Security } from "../as3/builtins.ts";`, sandbox);
+	has(`return Security.sandboxType != Security.REMOTE;`, sandbox);
+	const js = stripTypeScriptTypes(sandbox.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Sandbox } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	assert.equal(Sandbox.describe(), "Current Sandbox mode: remote", "Node has no page, so it doesn't check for images");
+	assert.equal(Sandbox.readsLocalFiles(), false);
+
+	const page = (href: string) => Object.defineProperty(globalThis, "location", { value: new URL(href), configurable: true });
+	t.after(() => delete (globalThis as any).location);
+	page("file:///C:/games/CoCX/index.html");
+	assert.equal(Sandbox.describe(), "Current Sandbox mode: localWithFile");
+	assert.equal(Sandbox.readsLocalFiles(), true, "a page opened from a file lists the image pack, as a SWF opened from one did");
+	page("https://example.com/cocx/");
+	assert.equal(Sandbox.readsLocalFiles(), false, "a page on a web server doesn't send a request for every image name");
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);

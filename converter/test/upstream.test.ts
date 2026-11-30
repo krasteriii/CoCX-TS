@@ -228,6 +228,16 @@ test("no file the game builds reports navigateToURL or URLRequest", { skip }, ()
 	assert.deepEqual(left, []);
 });
 
+test("DebugInfo, which prints the security sandbox, converts with nothing left, and no file the game builds reports Security", { skip }, () => {
+	assert.deepEqual(convertFile(corpus(), corpus().files.get("classes/display/DebugInfo.as")!).diagnostics, []);
+	const left: string[] = [];
+	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
+		if (!/\bSecurity\b/.test(file.src)) continue;
+		for (const d of convertFile(corpus(), file).diagnostics) if (/"Security"/.test(d.message)) left.push(`${file.path}:${d.line} ${d.message}`);
+	}
+	assert.deepEqual(left, []);
+});
+
 test("every Keyboard key code the game names is in the runtime helper", { skip }, () => {
 	const left: string[] = [];
 	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
