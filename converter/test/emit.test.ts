@@ -1081,6 +1081,75 @@ test("flash.utils.ByteArray becomes the runtime helper, and copies save data thr
 	assert.equal(exported.length, 23);
 });
 
+test("flash.net.registerClassAlias becomes the runtime helper, and lets ByteArray store an enum value as Flash does", async () => {
+	// The shapes of upstream's Enum and of CoC's constructor, which registers it.
+	const sources: [string, string][] = [["classes/Kind.as", `package classes {
+	import flash.net.registerClassAlias;
+	import flash.utils.*;
+
+	public class Kind implements IExternalizable {
+		public static const A:Kind = new Kind(1);
+		public static const B:Kind = new Kind(2);
+		private var _index:int = -1;
+
+		public function Kind(index:int = -1) { _index = index; }
+		public function writeExternal(outData:IDataOutput):void { outData.writeInt(_index); }
+		public function readExternal(inData:IDataInput):void { _index = inData.readInt(); }
+		public function get Index():int { return _index; }
+
+		public static function register():void {
+			registerClassAlias("Kind", Kind);
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const kind = convertFile(corpus, corpus.files.get("classes/Kind.as")!);
+	assert.deepEqual(kind.diagnostics, []);
+	has(`import { type IDataInput, type IDataOutput, type IExternalizable, registerClass, registerClassAlias } from "../as3/builtins.ts";`, kind);
+	has(`registerClassAlias("Kind", Kind);`, kind);
+	const js = stripTypeScriptTypes(kind.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Kind } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+
+	const { ByteArray } = await import("../../src/as3/builtins.ts");
+	const bytesOf = (value: unknown) => {
+		const bytes = new ByteArray();
+		bytes.writeObject(value);
+		bytes.position = 0;
+		return Array.from({ length: bytes.length }, () => bytes.readUnsignedByte());
+	};
+	const read = (bytes: number[]) => {
+		const into = new ByteArray();
+		for (const b of bytes) into.writeByte(b);
+		into.position = 0;
+		return into.readObject();
+	};
+	const text = (s: string) => [...new TextEncoder().encode(s)];
+	const flags = [Kind.A, Kind.B, Kind.A, { x: 1 }];
+	assert.deepEqual(bytesOf(Kind.A), [0x0a, 0x0b, 0x01, 0x0d, ...text("_index"), 0x04, 0x01, 0x01], "unregistered, it's written as a plain object");
+
+	Kind.register();
+	// From the AMF3 specification: an externalizable object is its class name, then what writeExternal writes.
+	const written = [0x09, 0x09, 0x01,
+		0x0a, 0x07, 0x09, ...text("Kind"), 0, 0, 0, 1,
+		0x0a, 0x01, 0, 0, 0, 2,
+		0x0a, 0x02,
+		0x0a, 0x0b, 0x01, 0x03, 0x78, 0x04, 0x01, 0x01];
+	assert.deepEqual(bytesOf(flags), written, "the second Kind refers to the first one's traits, and the anonymous object gets its own");
+	const copy = read(written);
+	assert.ok(copy[0] instanceof Kind && copy[1] instanceof Kind, "an aliased class is read back as itself");
+	assert.deepEqual([copy[0].Index, copy[1].Index], [1, 2]);
+	assert.notEqual(copy[0], Kind.A, "it's created with no arguments, as Flash does, so it isn't the constant");
+	assert.equal(copy[2], copy[0]);
+	assert.deepEqual(copy[3], { x: 1 });
+	assert.throws(() => read([0x0a, 0x07, 0x09, ...text("Cock")]), /externalizable class "Cock" from AMF3 needs registerClassAlias/);
+
+	const ints = new ByteArray();
+	ints.writeInt(-2);
+	ints.writeInt(0x7fffffff);
+	ints.position = 0;
+	assert.deepEqual([ints.readInt(), ints.readInt(), ints.length], [-2, 0x7fffffff, 8]);
+});
+
 test("flash.net.FileReference becomes the runtime helper, and saves a ByteArray as a download", async (t) => {
 	// The shape of GamedataExporter.exportGameData.
 	const sources: [string, string][] = [["classes/Exporter.as", `package classes {
