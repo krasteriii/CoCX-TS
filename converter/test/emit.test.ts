@@ -992,6 +992,95 @@ test("flash.system.Security becomes the runtime helper", async (t) => {
 	assert.equal(Sandbox.readsLocalFiles(), false, "a page on a web server doesn't send a request for every image name");
 });
 
+test("flash.utils.ByteArray becomes the runtime helper, and copies save data through AMF3", async () => {
+	// The shape of EngineCore.clone. Saves writes a save file and reads it back the same way.
+	const sources: [string, string][] = [["classes/Copier.as", `package classes {
+	import flash.utils.ByteArray;
+
+	public class Copier {
+		public static function clone(source:Object):* {
+			var copier:ByteArray = new ByteArray();
+			copier.writeObject(source);
+			copier.position = 0;
+			return (copier.readObject());
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const copier = convertFile(corpus, corpus.files.get("classes/Copier.as")!);
+	assert.deepEqual(copier.diagnostics, []);
+	has(`import { ByteArray, registerClass } from "../as3/builtins.ts";`, copier);
+	has(`var copier:ByteArray = new ByteArray();`, copier);
+	const js = stripTypeScriptTypes(copier.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Copier } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+
+	// Saves.saveGameObject keeps each cock as an array holding its values as named properties.
+	const cock: any = [];
+	Object.assign(cock, { cockLength: 5.5, cockType: 0, pShortDesc: "" });
+	const save = { data: { exists: true, version: "0.9a", short: "Ålice ✓", notes: undefined, gems: -1, xp: 2 ** 40, hp: NaN, cocks: [cock, cock], gap: [1, , 3] } };
+	const copy = Copier.clone(save);
+	assert.notEqual(copy.data, save.data);
+	assert.deepEqual(copy, save, "undefined, NaN, named properties on arrays and holes come back, unlike in SharedObject's JSON");
+	assert.equal(copy.data.cocks[0], copy.data.cocks[1], "an object written twice comes back as one");
+	const looped: any = { name: "loop" };
+	looped.self = looped;
+	const loopedCopy = Copier.clone(looped);
+	assert.equal(loopedCopy.self, loopedCopy);
+	assert.deepEqual(Copier.clone({ act: () => 1 }), { act: undefined }, "a function is written as undefined");
+	assert.throws(() => Copier.clone({ when: new Date(0) }), /Writing \[object Date\] as AMF3 isn't implemented/);
+	assert.throws(() => Copier.clone(new Map()), /Map/);
+	assert.throws(() => Copier.clone(XML.from("<a/>")), /Writing XML as AMF3/);
+
+	const { ByteArray } = await import("../../src/as3/builtins.ts");
+	const bytesOf = (value: unknown) => {
+		const bytes = new ByteArray();
+		bytes.writeObject(value);
+		bytes.position = 0;
+		return Array.from({ length: bytes.length }, () => bytes.readUnsignedByte());
+	};
+	const read = (...bytes: number[]) => {
+		const into = new ByteArray();
+		for (const b of bytes) into.writeByte(b);
+		into.position = 0;
+		return into.readObject();
+	};
+	const text = (s: string) => [...new TextEncoder().encode(s)];
+	// Encodings from the AMF3 specification, which is what Flash writes.
+	assert.deepEqual(bytesOf(200), [0x04, 0x81, 0x48]);
+	assert.deepEqual(bytesOf(-1), [0x04, 0xff, 0xff, 0xff, 0xff]);
+	assert.deepEqual(bytesOf(2 ** 28 - 1), [0x04, 0xbf, 0xff, 0xff, 0xff]);
+	assert.deepEqual(bytesOf(2 ** 28), [0x05, 0x41, 0xb0, 0, 0, 0, 0, 0, 0], "an integer past 29 bits is a double");
+	assert.deepEqual(bytesOf("é"), [0x06, 0x05, 0xc3, 0xa9], "a string's length counts its UTF-8 bytes");
+	assert.deepEqual(bytesOf(["x", "x"]), [0x09, 0x05, 0x01, 0x06, 0x03, 0x78, 0x06, 0x00], "the second string is a reference");
+	assert.deepEqual(bytesOf({ a: 1 }), [0x0a, 0x0b, 0x01, 0x03, 0x61, 0x04, 0x01, 0x01]);
+	for (const n of [0, 127, 128, 16383, 16384, 2 ** 21 - 1, 2 ** 21, -(2 ** 28), 0.5, -0]) assert.equal(read(...bytesOf(n)), n);
+
+	// What the reader must take that the writer never makes: a typed object, and references to its traits, a string and itself.
+	const typed = read(0x09, 0x09, 0x01,
+		0x0a, 0x23, 0x09, ...text("Cock"), 0x15, ...text("cockLength"), 0x1b, ...text("cockThickness"), 0x04, 0x05, 0x05, 0x3f, 0xf8, 0, 0, 0, 0, 0, 0,
+		0x0a, 0x01, 0x04, 0x06, 0x04, 0x02,
+		0x06, 0x00,
+		0x0a, 0x02);
+	assert.deepEqual(typed, [{ cockLength: 5, cockThickness: 1.5 }, { cockLength: 6, cockThickness: 2 }, "Cock", { cockLength: 5, cockThickness: 1.5 }]);
+	assert.equal(typed[3], typed[0]);
+	const proto = read(0x0a, 0x0b, 0x01, 0x13, ...text("__proto__"), 0x0a, 0x0b, 0x01, 0x03, 0x78, 0x03, 0x01, 0x01);
+	assert.equal(Object.getPrototypeOf(proto), Object.prototype, "a key named __proto__ read from a file is a property");
+	assert.deepEqual(Object.keys(proto), ["__proto__"]);
+
+	// A broken save file throws.
+	assert.throws(() => read(0x06, 0x09, 0x41), /End of file/);
+	assert.throws(() => read(0x06, 0xff, 0xff, 0xff, 0xff), /End of file/, "a string longer than the file isn't allocated");
+	assert.throws(() => read(0x06, 0x02), /out of bounds/);
+	assert.throws(() => read(0x0a, 0x07, 0x09, ...text("Cock")), /externalizable class "Cock"/);
+	assert.throws(() => read(0x08, 0x01), /AMF3 type 8/);
+
+	// GamedataExporter writes its export as text.
+	const exported = new ByteArray();
+	exported.writeUTFBytes("let ExportedGamedata=");
+	exported.writeUTFBytes("é");
+	assert.equal(exported.length, 23);
+});
+
 test("flash.events.Event as a type is the browser's Event, and as a value it's still reported", () => {
 	// IncludeStmt's callback for CoCLoader.loadText, and the CoCLoader code that calls it.
 	const sources: [string, string][] = [["classes/Loads.as", `package classes {

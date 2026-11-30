@@ -10,8 +10,9 @@
  * uses: `IllegalOperationError`, `NumberFormatter`, mx.logging's `Log`,
  * `TraceTarget` and `LogEventLevel`, and `Proxy`, which DefaultDict extends,
  * the types of the `IExternalizable` interface that Enum implements,
- * `Keyboard`'s key codes, `SharedObject`, the local storage saves use, and
- * `navigateToURL` with its `URLRequest`.
+ * `Keyboard`'s key codes, `SharedObject`, the local storage saves use,
+ * `navigateToURL` with its `URLRequest`, and `ByteArray`, whose AMF3 save
+ * files are written in.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -179,6 +180,195 @@ export interface IDataInput {
 /** The part of flash.utils.IDataOutput that upstream calls. */
 export interface IDataOutput {
 	writeInt(value: int): void;
+}
+
+/** A property as AS3 sets one, so a "__proto__" key read from a file is a property and doesn't change the object's prototype. */
+const define = (object: object, key: string, value: unknown) =>
+	Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
+
+/**
+ * flash.utils.ByteArray, with AMF3, the format Flash stores objects in. Saves writes a save file with writeObject and
+ * reads one with readObject, EngineCore.clone copies an object through one, and GamedataExporter writes its export
+ * with writeUTFBytes. As in Flash, each call writes or reads at `position` and moves it on, and reading past the end
+ * throws. Reading and writing the files is platform code, which moves the bytes with writeByte and readUnsignedByte.
+ * shortcut: writeObject writes plain data, which is what saves hold: undefined, null, booleans, numbers, strings,
+ * arrays with their named properties, and objects. An object is written as its own enumerable properties with no class
+ * name, as Flash writes a class it has no alias for, and a function as undefined. A Date, Map, XML or other built-in
+ * throws. readObject reads an object of a named class as a plain object, since registerClassAlias isn't converted, and
+ * throws on an externalizable one, whose format only its class knows, and on the types writeObject throws on.
+ * Write the others if game code stores them.
+ */
+export class ByteArray {
+	position: uint = 0;
+	readonly #bytes: number[] = [];
+
+	get length(): uint {
+		return this.#bytes.length;
+	}
+
+	writeByte(value: int): void {
+		this.#bytes[this.position++] = value & 0xff;
+	}
+
+	readUnsignedByte(): uint {
+		return this.#take(1)[0];
+	}
+
+	/** The next `count` bytes. Checked first, so a length read from a broken file can't make it allocate. */
+	#take(count: number): number[] {
+		if (this.position + count > this.#bytes.length) throw new Error("Error #2030: End of file was encountered.");
+		return this.#bytes.slice(this.position, this.position += count);
+	}
+
+	writeUTFBytes(value: string): void {
+		for (const b of new TextEncoder().encode(value)) this.writeByte(b);
+	}
+
+	writeObject(object: any): void {
+		// Each call has its own reference tables, as in Flash.
+		const strings = new Map<string, number>();
+		const objects = new Map<object, number>();
+		let wroteTraits = false;
+		// AMF3's variable-length 29-bit unsigned integer: 7 bits a byte with the high bit set when more follow, 8 in a 4th.
+		const u29 = (n: number) => {
+			if (n >= 0x200000) {
+				this.writeByte(n >> 22 | 0x80), this.writeByte(n >> 15 | 0x80), this.writeByte(n >> 8 | 0x80), this.writeByte(n);
+				return;
+			}
+			if (n >= 0x4000) this.writeByte(n >> 14 | 0x80);
+			if (n >= 0x80) this.writeByte(n >> 7 | 0x80);
+			this.writeByte(n & 0x7f);
+		};
+		const string = (s: string) => {
+			const ref = strings.get(s);
+			if (ref !== undefined) return u29(ref << 1);
+			if (s) strings.set(s, strings.size);
+			const utf8 = new TextEncoder().encode(s);
+			u29(utf8.length << 1 | 1);
+			for (const b of utf8) this.writeByte(b);
+		};
+		const properties = (value: any, keys: string[]) => {
+			for (const key of keys) string(key), write(value[key]);
+			string("");
+		};
+		const write = (value: any): void => {
+			if (value === undefined || typeof value === "function") return this.writeByte(0x00);
+			if (value === null) return this.writeByte(0x01);
+			if (typeof value === "boolean") return this.writeByte(value ? 0x03 : 0x02);
+			if (typeof value === "number") {
+				if (Number.isInteger(value) && value >= -0x10000000 && value < 0x10000000 && !Object.is(value, -0)) {
+					this.writeByte(0x04);
+					return u29(value & 0x1fffffff);
+				}
+				this.writeByte(0x05);
+				const double = new DataView(new ArrayBuffer(8));
+				double.setFloat64(0, value);
+				for (let i = 0; i < 8; i++) this.writeByte(double.getUint8(i));
+				return;
+			}
+			if (typeof value === "string") {
+				this.writeByte(0x06);
+				return string(value);
+			}
+			const isArray = Array.isArray(value);
+			const tag = value instanceof XML || value instanceof XMLList ? "XML" : Object.prototype.toString.call(value);
+			if (!isArray && tag !== "[object Object]") throw new TypeError(`Writing ${tag} as AMF3 isn't implemented`);
+			this.writeByte(isArray ? 0x09 : 0x0a);
+			const ref = objects.get(value);
+			if (ref !== undefined) return u29(ref << 1);
+			objects.set(value, objects.size);
+			const keys = Object.keys(value);
+			if (!isArray) {
+				// Its traits: no class name, no sealed members, dynamic. Later objects refer to them, as Flash's do.
+				if (wroteTraits) u29(0x01);
+				else u29(0x0b), string(""), wroteTraits = true;
+				return properties(value, keys);
+			}
+			// The dense part runs up to the first hole. Object.keys lists indices first, in order, so they're its first keys.
+			let dense = 0;
+			while (dense < value.length && dense in value) dense++;
+			u29(dense << 1 | 1);
+			properties(value, keys.slice(dense));
+			for (let i = 0; i < dense; i++) write(value[i]);
+		};
+		write(object);
+	}
+
+	readObject(): any {
+		const strings: string[] = [];
+		const objects: object[] = [];
+		const traits: { names: string[]; dynamic: boolean }[] = [];
+		const byte = () => this.readUnsignedByte();
+		// A save file comes from the player, so a broken one throws rather than reading as something else.
+		const ref = <T>(table: T[], index: number): T => {
+			if (index >= table.length) throw new RangeError("Error #2006: The supplied index is out of bounds.");
+			return table[index];
+		};
+		const u29 = () => {
+			let n = 0;
+			for (let i = 0; i < 3; i++) {
+				const b = byte();
+				if (b < 0x80) return n << 7 | b;
+				n = n << 7 | b & 0x7f;
+			}
+			return n << 8 | byte();
+		};
+		const string = () => {
+			const u = u29();
+			if (!(u & 1)) return ref(strings, u >> 1);
+			const s = new TextDecoder().decode(new Uint8Array(this.#take(u >> 1)));
+			if (s) strings.push(s);
+			return s;
+		};
+		const properties = (object: object) => {
+			for (let key = string(); key; key = string()) define(object, key, read());
+		};
+		const read = (): any => {
+			const marker = byte();
+			switch (marker) {
+				case 0x00: return undefined;
+				case 0x01: return null;
+				case 0x02: return false;
+				case 0x03: return true;
+				case 0x04: {
+					const n = u29();
+					return n & 0x10000000 ? n - 0x20000000 : n;
+				}
+				case 0x05: return new DataView(new Uint8Array(this.#take(8)).buffer).getFloat64(0);
+				case 0x06: return string();
+				case 0x09: {
+					const u = u29();
+					if (!(u & 1)) return ref(objects, u >> 1);
+					const array: any[] = [];
+					objects.push(array);
+					properties(array);
+					for (let i = 0; i < u >> 1; i++) array[i] = read();
+					return array;
+				}
+				case 0x0a: {
+					const u = u29();
+					if (!(u & 1)) return ref(objects, u >> 1);
+					let type;
+					if (!(u & 2)) type = ref(traits, u >> 2);
+					else {
+						const className = string();
+						if (u & 4) throw new TypeError(`Reading the externalizable class "${className}" from AMF3 isn't implemented`);
+						type = { dynamic: (u & 8) !== 0, names: [] as string[] };
+						// One at a time, so a count read from a broken file runs out of bytes before it allocates.
+						for (let i = u >> 4; i > 0; i--) type.names.push(string());
+						traits.push(type);
+					}
+					const object = {};
+					objects.push(object);
+					for (const name of type.names) define(object, name, read());
+					if (type.dynamic) properties(object);
+					return object;
+				}
+				default: throw new TypeError(`Reading AMF3 type ${marker} isn't implemented`);
+			}
+		};
+		return read();
+	}
 }
 
 /**

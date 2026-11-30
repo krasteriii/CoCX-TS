@@ -1,7 +1,8 @@
 // AS3 behaviours that JavaScript doesn't have, and the helpers that restore them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asType, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, LogEventLevel, NumberFormatter, Proxy, registerClass, TraceTarget } from "../src/as3/builtins.ts";
+import { readFileSync } from "node:fs";
+import { asType, ByteArray, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, LogEventLevel, NumberFormatter, Proxy, registerClass, TraceTarget } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
 import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
@@ -415,4 +416,31 @@ test("writing a lazy static first still runs the initializers before the write",
 	}
 	Lib.count = 9;
 	assert.equal(Lib.count, 9);
+});
+
+test("ByteArray reads a save file the Flash game wrote, and writes it back as Flash did", () => {
+	// A level-102 character from CoCX-Xianxia 0.9a.1007, written by Flash's ByteArray.writeObject.
+	const file = readFileSync(new URL("saves/Jay.coc", import.meta.url));
+	const bytes = new ByteArray();
+	for (const b of file) bytes.writeByte(b);
+	bytes.position = 0;
+	const save = bytes.readObject();
+	assert.equal(bytes.position, file.length, "it reads the whole file");
+	const { data } = save;
+	assert.equal(Object.keys(data).length, 216);
+	assert.equal(data.exists, true);
+	assert.equal(data.version, "1.0.2_mod_Xianxia_v0.9a.1007 (<b></b>)");
+	assert.equal(data.short, "Jay");
+	assert.equal(data.level, 102);
+	assert.equal(data.gems, 75061);
+	assert.equal(data.itemSlot41.id, "NOTHING!", "an item slot is an array holding its values as named properties");
+	assert.equal(data.flags[1024], 3);
+
+	const copy = new ByteArray();
+	copy.writeObject(save);
+	// Not byte for byte: Flash wrote the flags' keys in its hash order, and JavaScript lists index keys in numeric order.
+	// The same size means every value, reference and traits entry is written as Flash wrote it.
+	assert.equal(copy.length, file.length);
+	copy.position = 0;
+	assert.deepEqual(copy.readObject(), save);
 });
