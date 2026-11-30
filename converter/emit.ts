@@ -28,13 +28,14 @@ const BUILTINS = "as3/builtins.ts";
 const HELPERS = new Map([
 	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
 	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", BUILTINS],
+	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS],
 	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
 export const LOAD_ORDER_MODULE = "all.ts";
 /** AS3 names the converter maps to a helper of the same name. */
-const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace"]);
+const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName"]);
 
 /** Fine as AS3 variable names, but not as JavaScript strict-mode bindings. They get a trailing "_". */
 const STRICT_RESERVED = new Set(["let", "yield", "await", "enum", "implements", "package", "private", "protected", "public", "static", "interface"]);
@@ -434,6 +435,12 @@ class Emitter {
 		this.attributes(c);
 		const headStart = c.modifiers[0]?.start ?? c.keyword.start;
 		this.edits.replace(headStart, c.keyword.end, `${inPackage ? "export " : ""}${c.interface ? "interface" : "class"}`);
+		// First in the body, so the name exists before the class's static initializers run; see registerClass.
+		// File-private classes get none: AS3 names them with a number the compiler picks.
+		if (inPackage && !c.interface) {
+			const as3Name = this.file.pkg ? `${this.file.pkg}::${c.name.name}` : c.name.name;
+			this.edits.insert(c.bodyStart + 1, ` static { ${this.useHelper("registerClass")}(${c.name.name}, ${JSON.stringify(as3Name)}); }`);
+		}
 		// Interfaces are values too, for `is` and `as`: see defineInterface in src/as3/builtins.ts.
 		const bases: string[] = [];
 		for (const t of c.extends) {
@@ -475,6 +482,7 @@ class Emitter {
 	/**
 	 * `static { code }` as the class body's last line. Used for
 	 * `initOnFirstUse(X)` (see src/as3/statics.ts) and `implementInterfaces(X, ...)`.
+	 * `registerClass(X, name)` goes first instead; see classDecl.
 	 */
 	private staticBlock(c: A.ClassDecl, code: string): void {
 		const src = this.src;
@@ -996,6 +1004,11 @@ class Emitter {
 			return;
 		}
 		if (JS_GLOBALS.has(name)) return;
+		// shortcut: any function passes `is Class`, where AS3 rejects plain functions. Upstream's one use checks what getDefinitionByName returned.
+		if (name === "Class") {
+			this.edits.replace(e.start, e.end, "Function");
+			return;
+		}
 		this.diag(e.start, `Unknown name "${name}"`);
 	}
 

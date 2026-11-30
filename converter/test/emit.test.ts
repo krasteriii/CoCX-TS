@@ -109,7 +109,7 @@ test("the output is valid TypeScript with only erasable syntax", () => {
 });
 
 test("imports are generated from the names the file uses, values and types apart", () => {
-	has(`import { asType, eachValue, isType, trace } from "../../as3/builtins.ts";`);
+	has(`import { asType, eachValue, isType, registerClass, trace } from "../../as3/builtins.ts";`);
 	has(`import { int } from "../../as3/coerce.ts";`);
 	// Game classes all come through all.ts, whose order is the load order (see loadorder.test.ts).
 	has(`import { BaseContent, Thing, Utils } from "../../all.ts";`);
@@ -198,6 +198,40 @@ test("interfaces get a runtime value and implementing classes register theirs, s
 	has("return isType(o, Jsonable) ? asType(o, Jsonable) : null;", stat);
 	has(`import { Jsonable, SaveableState } from "../all.ts";`, stat);
 	for (const out of [jsonable, saveable, stat]) {
+		assert.deepEqual(out.diagnostics, [], out.path);
+		assert.doesNotThrow(() => stripTypeScriptTypes(out.code), out.path);
+	}
+});
+
+test("classes register their AS3 name first in the body, for getQualifiedClassName and getDefinitionByName", () => {
+	const sources: [string, string][] = [
+		["classes/Npc.as", `package classes {
+	import flash.utils.*;
+
+	public class Npc implements Talker {
+		public static const ME:Npc = new Npc();
+		public function save():Object { return { myClass: getQualifiedClassName(this) }; }
+		public static function load(name:String):Class { return getDefinitionByName(name) as Class; }
+	}
+}
+class Helper {}`],
+		["classes/Talker.as", `package classes {
+	public interface Talker {}
+}`],
+		["Top.as", `package {
+	public class Top {}
+}`],
+	];
+	const corpus = new Corpus(sources);
+	const [npc, talker, top] = sources.map(([path]) => convertFile(corpus, corpus.files.get(path)!));
+	has(`export class Npc implements Talker { static { registerClass(Npc, "classes::Npc"); }`, npc);
+	has("return { myClass: getQualifiedClassName(this) };", npc);
+	has("return asType(getDefinitionByName(name), Function);", npc);
+	has(`import { asType, getDefinitionByName, getQualifiedClassName, implementInterfaces, registerClass } from "../as3/builtins.ts";`, npc);
+	has("class Helper {}", npc);
+	has(`export class Top { static { registerClass(Top, "Top"); }}`, top);
+	assert.ok(!talker.code.includes("registerClass"), "interfaces aren't classes");
+	for (const out of [npc, talker, top]) {
 		assert.deepEqual(out.diagnostics, [], out.path);
 		assert.doesNotThrow(() => stripTypeScriptTypes(out.code), out.path);
 	}
