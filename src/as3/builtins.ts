@@ -278,6 +278,22 @@ export function navigateToURL(request: URLRequest, window: string | null = null)
 	if (opened) opened.opener = null;
 }
 
+/**
+ * flash.system.Security, for the security sandbox the game runs in. DebugInfo prints `sandboxType`, and ImageManager
+ * lists the image pack's files only when it isn't REMOTE: a SWF on a web server couldn't read the player's img/ folder,
+ * and checking every image name with every extension would send thousands of requests to the server.
+ * A page opened from a file is LOCAL_WITH_FILE, as a SWF opened from one was, and any other is REMOTE. So is Node, where
+ * no page shows images, so headless runs don't check for them. Upstream names no other sandbox, so they're left out.
+ */
+export class Security {
+	static readonly REMOTE = "remote";
+	static readonly LOCAL_WITH_FILE = "localWithFile";
+
+	static get sandboxType(): string {
+		return globalThis.location?.protocol === "file:" ? Security.LOCAL_WITH_FILE : Security.REMOTE;
+	}
+}
+
 /** mx.logging.LogEventLevel. A target logs the messages at its level and above. */
 export const LogEventLevel = { ALL: 0, DEBUG: 2, INFO: 4, WARN: 6, ERROR: 8, FATAL: 1000 } as const;
 
