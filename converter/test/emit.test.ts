@@ -771,6 +771,42 @@ test("a flash.utils.Proxy subclass extends the runtime helper, with its flash_pr
 	assert.equal(flags[212], 0);
 });
 
+test("IExternalizable and its IDataInput and IDataOutput become types from the runtime helpers", async () => {
+	// The shape of upstream's Enum, which every enum class extends.
+	const sources: [string, string][] = [["classes/Kind.as", `package classes {
+	import flash.utils.*;
+
+	public class Kind implements IExternalizable {
+		private var _index:int = -1;
+
+		public function writeExternal(outData:IDataOutput):void {
+			outData.writeInt(_index);
+		}
+
+		public function readExternal(inData:IDataInput):void {
+			_index = inData.readInt();
+		}
+
+		public function get Index():int { return _index; }
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const kind = convertFile(corpus, corpus.files.get("classes/Kind.as")!);
+	assert.deepEqual(kind.diagnostics, []);
+	has("export class Kind implements IExternalizable", kind);
+	has("writeExternal(outData:IDataOutput):void", kind);
+	has("readExternal(inData:IDataInput):void", kind);
+	has(`import { type IDataInput, type IDataOutput, type IExternalizable, registerClass } from "../as3/builtins.ts";`, kind);
+	const js = stripTypeScriptTypes(kind.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Kind } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	const k = new Kind();
+	k.readExternal({ readInt: () => 3 });
+	const written: number[] = [];
+	k.writeExternal({ writeInt: (v: number) => written.push(v) });
+	assert.equal(k.Index, 3);
+	assert.deepEqual(written, [3], "a stored enum value is its index alone");
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);

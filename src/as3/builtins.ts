@@ -8,7 +8,8 @@
  * its AS3 name, for `getQualifiedClassName` and `getDefinitionByName`.
  * It also stands in for the few Flash and Flex library classes game logic
  * uses: `IllegalOperationError`, `NumberFormatter`, mx.logging's `Log`,
- * `TraceTarget` and `LogEventLevel`, and `Proxy`, which DefaultDict extends.
+ * `TraceTarget` and `LogEventLevel`, and `Proxy`, which DefaultDict extends,
+ * and the types of the `IExternalizable` interface that Enum implements.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -151,6 +152,26 @@ export interface ILogger {
 	debug(message: string): void;
 	info(message: string): void;
 	warn(message: string): void;
+}
+
+/**
+ * flash.utils.IExternalizable, which Enum implements. Flash's AMF serializer
+ * calls these to store an enum value in a save as its index alone. It's a type
+ * only: upstream never checks `is IExternalizable`, and saves are platform code.
+ */
+export interface IExternalizable {
+	writeExternal(output: IDataOutput): void;
+	readExternal(input: IDataInput): void;
+}
+
+/** The part of flash.utils.IDataInput that upstream calls. */
+export interface IDataInput {
+	readInt(): int;
+}
+
+/** The part of flash.utils.IDataOutput that upstream calls. */
+export interface IDataOutput {
+	writeInt(value: int): void;
 }
 
 /** mx.logging.LogEventLevel. A target logs the messages at its level and above. */
