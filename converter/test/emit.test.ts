@@ -367,8 +367,14 @@ test("[Embed] fields become classes that name the file by its path in the upstre
 });
 
 test("a Dictionary becomes a Map, which looks keys up by identity as AS3 does", async () => {
-	// The shapes of upstream's ItemType.as (string ids), ExplorationEngine.as and AlchemyExtraction.as (object keys).
-	const sources: [string, string][] = [["classes/Library.as", `package classes {
+	// The shapes of upstream's ItemType.as (string ids), ExplorationEngine.as and AlchemyExtraction.as (object keys),
+	// and PerkManager.count(), which reads the entry named "length".
+	const sources: [string, string][] = [["classes/internals/Utils.as", `package classes.internals {
+	public class Utils {
+		public static function objectEntries(o:Object, reflect:Boolean = false):Array { return []; }
+	}
+}`], ["classes/Library.as", `package classes {
+	import classes.internals.Utils;
 	import flash.utils.Dictionary;
 
 	public class Library {
@@ -415,11 +421,22 @@ test("a Dictionary becomes a Map, which looks keys up by identity as AS3 does", 
 			setTimeout(trace, 0, "later");
 		}
 
+		public function entries():Array {
+			return Utils.objectEntries(seen);
+		}
+
+		public function named(d:Dictionary):int {
+			d.size = 2;
+			d.size += 1;
+			delete d.gone;
+			return d.length;
+		}
+
 		public function unconverted(d:Dictionary):void {
 			var copy:Object = d;
-			var n:int = d.length;
 			trace(d["x"] = 1);
 			d[next()] += 2;
+			d.hasOwnProperty("x");
 		}
 
 		private function next():String { return "k"; }
@@ -439,12 +456,18 @@ test("a Dictionary becomes a Map, which looks keys up by identity as AS3 does", 
 	has("for (var id of Library.library().keys())", library);
 	has("for (var item of eachValue<any>(Library.BY_ID))", library);
 	has(`setTimeout(trace, 0, "later");`, library);
-	// What reads it as an object can't be followed, and Map.set returns the map rather than the value.
+	has("return [...this.seen.entries()];", library);
+	has(`d.set("size", 2);`, library);
+	has(`d.set("size", d.get("size") + 1);`, library);
+	has(`d.delete("gone");`, library);
+	has(`return int(d.get("length"));`, library);
+	// What reads it as an object can't be followed, Map.set returns the map rather than the value,
+	// and AS3 finds Object's methods on a Dictionary unless an entry has that name.
 	assert.deepEqual(library.diagnostics.map((d) => [d.line, d.message]), [
-		[49, 'Dictionary stored as "Object" is not converted yet'],
-		[50, "Property access on a Dictionary is not converted yet"],
-		[51, "A Dictionary write used as a value is not converted yet"],
-		[52, "Compound assignment to a Dictionary entry is not converted yet"],
+		[61, 'Dictionary stored as "Object" is not converted yet'],
+		[62, "A Dictionary write used as a value is not converted yet"],
+		[63, "Compound assignment to a Dictionary entry is not converted yet"],
+		[64, "Method call on a Dictionary is not converted yet"],
 	]);
 	assert.doesNotThrow(() => stripTypeScriptTypes(library.code));
 	const js = stripTypeScriptTypes(library.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
@@ -465,6 +488,11 @@ test("a Dictionary becomes a Map, which looks keys up by identity as AS3 does", 
 	assert.equal(lib.visit(b), 11);
 	lib.forget(a);
 	assert.equal(lib.visit(a), 11);
+	assert.deepEqual(lib.entries(), [[b, 11], [a, 11]], "object keys stay objects, as AlchemyExtraction needs");
+	// An entry named "size" is not the Map's own size, and AS3 reads the missing entry "length" as int 0.
+	const d = new Map([["gone", 1]]);
+	assert.equal(lib.named(d), 0);
+	assert.deepEqual([...d], [["size", 3]]);
 });
 
 test("names it can't resolve are reported with their position", () => {

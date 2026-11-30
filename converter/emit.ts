@@ -80,6 +80,10 @@ const TYPE_NAMES = new Map([
 
 const BUILTIN_TYPES = new Set(["int", "uint", "Number", "Boolean", "String", "Object", "Array", "Function", "Class", "*", "void", "Date", "RegExp", "Error", "Dictionary"]);
 
+/** Utils functions that list an object's entries with for-in and o[k], and the Map method that lists a Dictionary's. */
+const UTILS_FILE = "classes/internals/Utils.as";
+const MAP_READERS = new Map([["keys", "keys"], ["values", "values"], ["objectEntries", "entries"]]);
+
 /** A resolved type: an AS3 built-in type name, a class, or unknown. */
 type Ty = string | ClassInfo | null;
 
@@ -945,8 +949,8 @@ class Emitter {
 			case "Member":
 				this.operand(e.object, ctx);
 				if (e.op !== ".") this.diag(e.start, "E4X expressions are not converted yet");
-				// AS3 reads `d.name` as the entry "name"; on a Map it would be one of its own members.
-				else if (this.isDictionary(e.object, ctx)) this.diag(e.start, "Property access on a Dictionary is not converted yet");
+				// AS3 reads `d.name` as the entry "name", as it does `d["name"]`. Writes and calls are handled before this.
+				else if (this.isDictionary(e.object, ctx)) this.edits.replace(e.object.end, e.end, `.get(${JSON.stringify(e.property.name)})`);
 				return;
 			case "Index":
 				this.operand(e.object, ctx);
@@ -1048,16 +1052,17 @@ class Emitter {
 
 	/**
 	 * `d[k] = v`, `d[k]++`, `d[k] += v` and `delete d[k]` on a Dictionary become `d.set(k, v)`,
-	 * `d.set(k, d.get(k) + 1)`, `d.set(k, d.get(k) + v)` and `d.delete(k)`. False if `e` is none
-	 * of those, for the caller to convert as usual.
+	 * `d.set(k, d.get(k) + 1)`, `d.set(k, d.get(k) + v)` and `d.delete(k)`. `d.name` is the
+	 * entry "name". False if `e` is none of those, for the caller to convert as usual.
 	 */
 	private dictionaryWrite(e: A.Expr, ctx: Ctx, isStatement: boolean): boolean {
 		const target = e.kind === "Assign" ? e.left : e.kind === "Update" || (e.kind === "Unary" && e.op === "delete") ? e.arg : null;
-		if (target?.kind !== "Index" || target.attribute || !this.isDictionary(target.object, ctx)) return false;
-		const { object, index } = target;
+		if (!((target?.kind === "Index" && !target.attribute) || (target?.kind === "Member" && target.op === ".")) || !this.isDictionary(target.object, ctx)) return false;
+		const object = target.object;
+		const index = target.kind === "Index" ? target.index : null;
 		const value = e.kind === "Assign" ? e.right : null;
 		this.operand(object, ctx);
-		this.expr(index, ctx);
+		if (index) this.expr(index, ctx);
 		if (value) this.expr(value, ctx);
 		// Map.set returns the map and Map.delete whether the key was there, so only a whole statement keeps AS3's result.
 		// The write stays `d[k]`, which is still valid syntax.
@@ -1067,12 +1072,12 @@ class Emitter {
 		}
 		const op = e.kind === "Update" ? e.op[0] : e.kind === "Assign" && e.op !== "=" ? e.op.slice(0, -1) : null;
 		// `d[k] += v` reads the entry before writing it, so d and k appear twice.
-		if (op && !(isSideEffectFree(object) && (isSideEffectFree(index) || index.kind === "Literal"))) {
+		if (op && !(isSideEffectFree(object) && (!index || isSideEffectFree(index) || index.kind === "Literal"))) {
 			this.diag(e.start, "Compound assignment to a Dictionary entry is not converted yet");
 			return true;
 		}
 		const dict = this.edits.take(this.src, object.start, object.end);
-		const key = this.edits.take(this.src, index.start, index.end);
+		const key = target.kind === "Index" ? this.edits.take(this.src, target.index.start, target.index.end) : JSON.stringify(target.property.name);
 		if (e.kind === "Unary") {
 			this.edits.replace(e.start, e.end, `${dict}.delete(${key})`);
 			return true;
@@ -1084,9 +1089,19 @@ class Emitter {
 	}
 
 	private call(e: A.Call, ctx: Ctx): void {
+		const target = this.calleeFunction(e.callee, ctx);
+		// Utils.values(d) lists entries with for-in and o[k], which a Map doesn't answer to; [...d.values()] lists the same.
+		const reader = target?.file.path === UTILS_FILE && e.args.length === 1 && this.isDictionary(e.args[0], ctx) ? MAP_READERS.get(target.fn.name?.name ?? "") : undefined;
+		if (reader) {
+			this.operand(e.args[0], ctx);
+			const dict = this.edits.take(this.src, e.args[0].start, e.args[0].end);
+			this.edits.replace(e.start, e.end, `[...${isAtomic(e.args[0]) ? dict : `(${dict})`}.${reader}()]`);
+			return;
+		}
+		// AS3 finds Object's own methods, such as hasOwnProperty, unless the Dictionary has an entry of that name.
+		if (e.callee.kind === "Member" && e.callee.op === "." && this.isDictionary(e.callee.object, ctx)) this.diag(e.start, "Method call on a Dictionary is not converted yet");
 		this.expr(e.callee, ctx);
 		for (const a of e.args) this.expr(a, ctx);
-		const target = this.calleeFunction(e.callee, ctx);
 		if (!target) return;
 		e.args.forEach((arg, i) => {
 			const p = target.fn.params[i];
@@ -1120,7 +1135,7 @@ class Emitter {
 
 	/** Wrap `e` in int() or uint() if storing it into a slot of type `slot` needs it. */
 	private coerce(e: A.Expr, slot: Ty, ctx: Ctx): void {
-		// Code reading the slot indexes it as an object, which a Map doesn't answer to, as Utils.values(o) does.
+		// Code reading the slot may index it as an object, with for-in and o[k], which a Map doesn't answer to.
 		if (slot !== "Dictionary" && this.isDictionary(e, ctx)) {
 			this.diag(e.start, `Dictionary stored as "${typeof slot === "string" ? slot : slot?.name ?? "*"}" is not converted yet`);
 		}
