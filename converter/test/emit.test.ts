@@ -807,6 +807,55 @@ test("IExternalizable and its IDataInput and IDataOutput become types from the r
 	assert.deepEqual(written, [3], "a stored enum value is its index alone");
 });
 
+test("flash.ui.Keyboard becomes the runtime helper, whose codes describeType lists as constants", async () => {
+	// The shapes of upstream's BindingPane.keyName, which labels hotkeys on buttons, and ControlBindings' debug cheat.
+	const sources: [string, string][] = [["classes/Keys.as", `package classes {
+	import flash.ui.Keyboard;
+	import flash.utils.Dictionary;
+	import flash.utils.describeType;
+
+	public class Keys {
+		private static var _keyDict:Dictionary;
+
+		private static function PopulateKeyboardDict():void {
+			var keyDescriptions:XML = describeType(Keyboard);
+			var keyNames:XMLList = keyDescriptions..constant.@name;
+			_keyDict = new Dictionary();
+			for (var i:int = 0; i < keyNames.length(); i++) {
+				_keyDict[Keyboard[keyNames[i]]] = humanize(keyNames[i].toString());
+			}
+			_keyDict[ -1] = "Unbound";
+		}
+
+		private static function humanize(name:String):String {
+			if (name.indexOf("NUMBER_") == 0) name = name.slice("NUMBER_".length);
+			return name;
+		}
+		PopulateKeyboardDict();
+		public static function keyName(keyCode:int, defaultName:String):String {
+			return _keyDict[keyCode] || defaultName;
+		}
+
+		public static function isCheat(keyCode:int):Boolean {
+			return keyCode == Keyboard.D;
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const keys = convertFile(corpus, corpus.files.get("classes/Keys.as")!);
+	assert.deepEqual(keys.diagnostics, []);
+	has("return keyCode == Keyboard.D;", keys);
+	has(`import { describeType, Keyboard, registerClass } from "../as3/builtins.ts";`, keys);
+	const js = stripTypeScriptTypes(keys.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Keys } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	assert.equal(Keys.isCheat(68), true);
+	assert.equal(Keys.isCheat(69), false);
+	// ControlBindings' default bindings: Show Stats, Quicksave 1, Show Menu, Button 1, Font Size+ and Font Size-.
+	assert.deepEqual([83, 112, 8, 49, 187, 189].map((code) => Keys.keyName(code, "")), ["S", "F1", "BACKSPACE", "1", "EQUAL", "MINUS"]);
+	assert.equal(Keys.keyName(-1, ""), "Unbound");
+	assert.equal(Keys.keyName(1000, "?"), "?");
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);
