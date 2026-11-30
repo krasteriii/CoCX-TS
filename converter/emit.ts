@@ -29,7 +29,7 @@ const HELPERS = new Map([
 	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
 	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", BUILTINS],
 	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS], ["describeType", BUILTINS],
-	["IllegalOperationError", BUILTINS], ["NumberFormatter", BUILTINS], ["Log", BUILTINS], ["ILogger", BUILTINS], ["TraceTarget", BUILTINS],
+	["IllegalOperationError", BUILTINS], ["ArgumentError", BUILTINS], ["NumberFormatter", BUILTINS], ["Log", BUILTINS], ["ILogger", BUILTINS], ["TraceTarget", BUILTINS],
 	["LogEventLevel", BUILTINS], ["Proxy", BUILTINS], ["IExternalizable", BUILTINS], ["IDataInput", BUILTINS], ["IDataOutput", BUILTINS],
 	["Keyboard", BUILTINS], ["SharedObject", BUILTINS], ["URLRequest", BUILTINS], ["navigateToURL", BUILTINS], ["Security", BUILTINS], ["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
 ]);
@@ -41,7 +41,7 @@ export const LOAD_ORDER_MODULE = "all.ts";
  * are types only, so they're not here: see mapType.
  */
 const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "describeType", "XML", "XMLList",
-	"IllegalOperationError", "NumberFormatter", "Log", "TraceTarget", "LogEventLevel", "Proxy", "Keyboard", "SharedObject", "URLRequest", "navigateToURL", "Security"]);
+	"IllegalOperationError", "ArgumentError", "NumberFormatter", "Log", "TraceTarget", "LogEventLevel", "Proxy", "Keyboard", "SharedObject", "URLRequest", "navigateToURL", "Security"]);
 
 /**
  * The E4X methods of XML and XMLList (src/as3/xml.ts), by the type they return.
@@ -791,7 +791,11 @@ class Emitter {
 				return;
 			case "Try":
 				this.statement(s.block, ctx, inLoop);
-				if (s.handlers.length > 1) this.catches(s.handlers, ctx, inLoop);
+				// One clause typed narrower than Error must also let other errors through, as in Block's `catch (e:ArgumentError)`.
+				// shortcut: `catch (e:Error)` stays plain, so it also catches a thrown non-Error, which AS3 lets through.
+				// Upstream's only one is EnumValue's duplicate-value string; test for Error too if that changes.
+				const narrow = (h: A.Catch) => h.type && h.type.name !== "*" && h.type.name !== "Error";
+				if (s.handlers.length > 1 || s.handlers.some(narrow)) this.catches(s.handlers, ctx, inLoop);
 				else for (const h of s.handlers) {
 					this.binding(h.param);
 					// TypeScript only allows `any` or `unknown` on a catch variable.

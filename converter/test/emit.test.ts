@@ -341,6 +341,35 @@ test("several catch clauses become one that runs the first matching clause and r
 	assert.equal(Loader.finished, 3);
 });
 
+test("one catch clause typed narrower than Error lets other errors through, and ArgumentError is AS3's", async () => {
+	// The shapes of Block.getElementIndex, which catches the ArgumentError Flash's display list throws, and MainView.setMenuButton.
+	const sources: [string, string][] = [["classes/Menu.as", `package classes {
+	public class Menu {
+		public static function setMenuButton(name:String):void {
+			throw new ArgumentError("Invalid menu button name: " + name);
+		}
+
+		public static function indexOf(thrown:*):int {
+			var i:int = -1;
+			try {
+				throw thrown;
+			} catch (e:ArgumentError) {}
+			return i;
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const menu = convertFile(corpus, corpus.files.get("classes/Menu.as")!);
+	assert.deepEqual(menu.diagnostics, []);
+	has("} catch (e) { if (isType(e, ArgumentError)) {} else throw e; }", menu);
+	const js = stripTypeScriptTypes(menu.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Menu } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	assert.throws(() => Menu.setMenuButton("x"), { name: "ArgumentError", message: "Invalid menu button name: x" });
+	const { ArgumentError } = await import("../../src/as3/builtins.ts");
+	assert.equal(Menu.indexOf(new ArgumentError("not a child")), -1);
+	assert.throws(() => Menu.indexOf(new TypeError("null")), TypeError, "AS3 catches only the clause's type");
+});
+
 test("[Embed] fields become classes that name the file by its path in the upstream checkout", async () => {
 	// The shapes of upstream's SpriteDb.as and CoCLoader.as, which sits at classes/classes/display/ in the checkout.
 	const sources: [string, string][] = [["classes/display/Assets.as", `package classes.display {
