@@ -7,6 +7,10 @@
  * such assignment in `int(...)` or `uint(...)`.
  */
 
+/** Converted code keeps AS3's `:int` and `:uint` annotations; at runtime both are plain numbers. */
+export type int = number;
+export type uint = number;
+
 /** AS3 `int(x)`: ECMAScript ToInt32. Truncates toward zero, NaN becomes 0, wraps at 2^31. */
 export function int(x: number): number {
 	return x | 0;

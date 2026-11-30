@@ -1,0 +1,84 @@
+/**
+ * Converter command line. <upstream> is a checkout of
+ * https://github.com/Ormael13/CoCX; the AS3 sources are read from its
+ * classes/ folder.
+ *
+ *   node converter/cli.ts parse <upstream>
+ *       Parse every .as file and list the ones that fail.
+ *
+ *   node converter/cli.ts convert <upstream> [--out <dir>] [<file.as> ...]
+ *       Convert the given files (paths under classes/, such as
+ *       classes/Scenes/Places/Bazaar.as), or all of them, into <dir>
+ *       (default build/converted) and summarize what couldn't be converted.
+ */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { dirname, join } from "node:path";
+import { loadUpstream } from "./corpus.ts";
+import { convertFile, type Converted } from "./emit.ts";
+
+function parseCommand(upstream: string): number {
+	const started = performance.now();
+	const corpus = loadUpstream(upstream);
+	const total = corpus.files.size + corpus.parseErrors.length;
+	const ms = Math.round(performance.now() - started);
+	console.log(`Parsed ${corpus.files.size} of ${total} files in ${ms} ms`);
+	for (const e of corpus.parseErrors) console.log(`  ${e.path}: ${e.message}`);
+	return corpus.parseErrors.length ? 1 : 0;
+}
+
+function convertCommand(upstream: string, args: string[]): number {
+	let out = "build/converted";
+	const only: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === "--out") out = args[++i];
+		else only.push(args[i].replaceAll("\\", "/"));
+	}
+	const corpus = loadUpstream(upstream);
+	const files = only.length ? only.map((p) => corpus.files.get(p) ?? fail(`No parsed file ${p}`)) : [...corpus.files.values()];
+	const results: Converted[] = [];
+	const invalid: string[] = [];
+	for (const file of files) {
+		const result = convertFile(corpus, file);
+		results.push(result);
+		const target = join(out, result.path);
+		mkdirSync(dirname(target), { recursive: true });
+		writeFileSync(target, result.code);
+		try {
+			stripTypeScriptTypes(result.code);
+		}
+		catch (error) {
+			invalid.push(`${result.path}: ${(error as Error).message.split("\n")[0]}`);
+		}
+	}
+	const clean = results.filter((r) => r.diagnostics.length === 0).length;
+	console.log(`Converted ${results.length} files into ${out}`);
+	console.log(`  ${clean} (${((100 * clean) / results.length).toFixed(1)}%) with nothing left to convert by hand`);
+	console.log(`  ${results.length - invalid.length} are valid TypeScript syntax`);
+	for (const line of invalid.slice(0, 10)) console.log(`    not valid: ${line}`);
+	const byKind = new Map<string, number>();
+	const names = new Map<string, number>();
+	for (const r of results) {
+		for (const d of r.diagnostics) {
+			const kind = d.message.replace(/"[^"]*"/g, "\"…\"");
+			byKind.set(kind, (byKind.get(kind) ?? 0) + 1);
+			const quoted = /^Unknown (?:name|type) "([^"]*)"/.exec(d.message);
+			if (quoted) names.set(quoted[1], (names.get(quoted[1]) ?? 0) + 1);
+		}
+		if (only.length) for (const d of r.diagnostics) console.log(`  ${r.path}:${d.line}:${d.col} ${d.message}`);
+	}
+	if (byKind.size) console.log("Not converted yet, by kind:");
+	for (const [kind, n] of [...byKind].sort((a, b) => b[1] - a[1]).slice(0, 15)) console.log(`  ${String(n).padStart(6)}  ${kind}`);
+	if (names.size) console.log(`Most common unknown names: ${[...names].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([n, c]) => `${n} (${c})`).join(", ")}`);
+	return invalid.length ? 1 : 0;
+}
+
+function fail(message: string): never {
+	console.error(message);
+	process.exit(2);
+}
+
+const [command, upstream, ...rest] = process.argv.slice(2);
+if (command === "parse" && upstream) process.exitCode = parseCommand(upstream);
+else if (command === "convert" && upstream) process.exitCode = convertCommand(upstream, rest);
+else fail("Usage: node converter/cli.ts parse|convert <upstream checkout> [--out <dir>] [<file.as> ...]");

@@ -1,7 +1,10 @@
 # CoCX-TS
 CoCX by Fenoxo, Ormael, aimozg, Amygdala, Cmacleod42, Enterprise2001, Fake-Name, Gedan, Yoffy, Kitteh6660, Ashi, SoS, Prisoner416, Zeikfried, et al. But in TS.
 
-**Status:** one scene so far. The Bizarre Bazaar entrance from upstream's `classes/classes/Scenes/Places/Bazaar.as` is ported by hand, along with the smallest engine needed to play it. It runs in a browser page and headlessly in tests. Camp, exploration, combat and the NPCs the Bazaar links to are placeholders that keep the method names the scene calls. The next step is a converter you can re-run on upstream's AS3 code, with this hand port as its answer key.
+**Status:** two parts so far.
+
+- **A hand port of one scene.** The Bizarre Bazaar entrance from upstream's `classes/classes/Scenes/Places/Bazaar.as` is ported by hand, along with the smallest engine needed to play it. It runs in a browser page and headlessly in tests. Camp, exploration, combat and the NPCs the Bazaar links to are placeholders that keep the method names the scene calls.
+- **The start of an AS3-to-TypeScript converter** that you can re-run on upstream's code (see [The converter](#the-converter)). It parses every upstream file the game builds. 91% of files convert with nothing left to fix by hand. On the six Bazaar methods ported by hand, its output matches the hand port token for token.
 
 ## Running it
 
@@ -16,6 +19,20 @@ npm run dev          # http://localhost:5173
 
 `serve.mjs` is a small dev server that strips the types from each `.ts` file when the browser requests it.
 
+The converter reads a checkout of [upstream CoCX](https://github.com/Ormael13/CoCX):
+
+```
+npm run convert -- parse <upstream>                        # parse every .as file, list failures
+npm run convert -- convert <upstream>                      # convert everything into build/converted/
+npm run convert -- convert <upstream> classes/Scenes/Places/Bazaar.as   # one file, with its diagnostics
+```
+
+Tests that need upstream run only when `COCX_UPSTREAM` points at a checkout; CI fetches the pinned commit itself. In PowerShell:
+
+```
+$env:COCX_UPSTREAM = "C:\path\to\CoCX"; npm test
+```
+
 ## Layout
 
 `src/classes/` mirrors `classes/classes/` in [upstream CoCX](https://github.com/Ormael13/CoCX), so a ported file sits at the same path it came from.
@@ -27,21 +44,40 @@ npm run dev          # http://localhost:5173
 | `src/classes/EngineCore.ts` | The text pane and 15 buttons, held as plain data. `addButton` keeps the AS3 signature and argument rules. |
 | `src/classes/BaseContent.ts` | Base class for scenes, and `bindAllMethods`, which keeps `this` on methods passed as callbacks. |
 | `src/classes/Parser/Parser.ts` | The three `[tags]` this scene uses. |
-| `src/as3/` | Helpers that restore AS3 behaviour: `int`/`uint` coercion, the `DefaultDict` flags table, and a seedable `rand`. |
+| `src/as3/` | Helpers that restore AS3 behaviour: `int`/`uint` coercion, the `DefaultDict` flags table, a seedable `rand`, and the `is`, `as`, `for each`, `trace` and `CONFIG::` replacements that converted code calls. |
 | `src/boot.ts` | Builds the scene singletons in a fixed order at startup. |
 | `src/ui/` | The HTML view that replaces `coc/view` and the bit101 components. |
 | `test/` | Headless playthroughs, plus `golden/bazaar-entrance.txt`, a recorded run with seed 7. |
+| `converter/` | The AS3-to-TypeScript converter and its tests. |
 
-## What the converter has to do
+## The converter
 
-The hand port shows each of these:
+It edits each file's original text instead of re-printing it, so comments, strings and layout come through unchanged. Before converting one file it parses all of upstream, about 2 seconds, because AS3 lets code use inherited members and imported classes without saying where they come from.
 
-1. **Keep `this` on methods passed as values.** AS3 method closures remember their object; JavaScript ones don't. `bindAllMethods` handles this once at runtime, so the converter doesn't need to.
-2. **Add `this.`** in front of members that AS3 lets you call without it (`outputText`, `flags`). This needs real name resolution, not search and replace.
-3. **Turn static getters used without their class name** (`player`, `flags`, `model`, `explorer`) into instance getters.
-4. **Wrap `:int` assignments and returns in `int()`**, for example in `Player.corruptionTolerance`.
-5. **Replace static initializers that construct objects** with explicit startup code. Otherwise ES module cycles throw "Cannot access X before initialization". See `SceneLib.ts`.
-6. **Never pass the click event on** to scene callbacks. For example, `ExplorationEngine.done(timePassedMinutes)` would receive it as its argument.
+| File | What it does |
+|---|---|
+| `converter/lexer.ts`, `parser.ts`, `ast.ts` | Read AS3 into a syntax tree that keeps every node's position. |
+| `converter/corpus.ts` | Index every class and its members across upstream, with AS3's name lookup rules. |
+| `converter/emit.ts` | Rewrite one file as TypeScript, and report what it can't convert yet. |
+| `converter/cli.ts` | The `npm run convert` commands. |
+
+**What it handles:**
+- `package`/`import` become ES imports generated from the names each file uses, with value and type imports kept apart.
+- Class and member declarations take TypeScript's form: modifiers in TypeScript's order, `constructor` with the `super()` call AS3 adds silently, and getters and setters.
+- AS3 types map to TypeScript ones. `int` and `uint` stay as aliases of `number`, so the intent survives.
+- `this.` is added where AS3 reaches a member without it, and `ClassName.` for a class's own statics.
+- Values stored into `int`/`uint` variables, fields, parameters and return values are wrapped in `int()`/`uint()` unless their declared type already matches.
+- Variables without a starting value get AS3's default (`0`, `NaN`, `false` or `null`), set once per call even when declared inside a loop.
+- `is`, `as` and `for each` use small runtime helpers.
+- Function expressions become arrow functions so they keep the instance. Nested `function` helpers stay hoisted and reach members through `self`.
+- Smaller fixes: `Vector.<T>` becomes arrays, `CONFIG::` flags are checked at runtime, numbers like `010` become `10`, and local names that strict mode reserves get a trailing `_`.
+
+**Not done yet:**
+- **Inherited statics:** these become `this.x`, which works because the hand-written base classes expose them as instance members. Converting `BaseContent.as` itself means turning those statics into instance members.
+- **Platform code:** anything using Flash APIs, `[Embed]` assets, E4X XML, or `CONFIG::` blocks around whole definitions is reported, not converted. That's the code being rewritten by hand.
+- **Unused files:** the converter doesn't skip files the game never builds yet, so those count against the 91%.
+- **Load order:** static initializers that construct objects still need explicit startup code. Otherwise ES module cycles throw "Cannot access X before initialization". See `SceneLib.ts`.
+- **Click events:** scene callbacks must never receive the click event. For example, `ExplorationEngine.done(timePassedMinutes)` would take it as its argument.
 
 ## Licence
 

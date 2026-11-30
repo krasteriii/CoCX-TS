@@ -8,11 +8,13 @@
     "node": ">=23.6"
   },
   "scripts": {
-    "test": "node --test test/*.test.ts",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts converter/test/*.test.ts",
     "typecheck": "tsc",
-    "dev": "node serve.mjs"
+    "dev": "node serve.mjs",
+    "convert": "node --disable-warning=ExperimentalWarning converter/cli.ts"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   }
 }
