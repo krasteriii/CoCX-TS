@@ -10,6 +10,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { ENTRY_POINT, loadUpstream, type Corpus } from "../corpus.ts";
 import { convertFile } from "../emit.ts";
 import { tokenize } from "../lexer.ts";
+import { Keyboard } from "../../src/as3/builtins.ts";
 import { XML } from "../../src/as3/xml.ts";
 
 const upstream = process.env.COCX_UPSTREAM;
@@ -212,6 +213,16 @@ test("DefaultDict, the flags table, converts and reads unset flags as 0", { skip
 
 test("Enum, the base of every enum class, converts with nothing left by hand", { skip }, () => {
 	assert.deepEqual(convertFile(corpus(), corpus().files.get("classes/Enum.as")!).diagnostics, []);
+});
+
+test("every Keyboard key code the game names is in the runtime helper", { skip }, () => {
+	const left: string[] = [];
+	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
+		if (!/\bKeyboard\b/.test(file.src)) continue;
+		for (const d of convertFile(corpus(), file).diagnostics) if (d.message.includes(`"Keyboard"`)) left.push(`${file.path}:${d.line} ${d.message}`);
+		for (const [, name] of file.src.matchAll(/\bKeyboard\.(\w+)/g)) if (!(name in Keyboard)) left.push(`${file.path}: Keyboard.${name}`);
+	}
+	assert.deepEqual(left, []);
 });
 
 test("converted Bazaar.as matches the hand port", { skip }, () => {
