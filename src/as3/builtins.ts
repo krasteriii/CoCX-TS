@@ -4,7 +4,8 @@
  * `asType(x, T)`, `for each (v in o)` to `for (v of eachValue(o))`, and
  * `CONFIG::debug` to `CONFIG.debug`, and `[Embed]` fields to `embed(...)`.
  * Interfaces get a runtime value from `defineInterface`, and implementing
- * classes call `implementInterfaces`.
+ * classes call `implementInterfaces`. Every class calls `registerClass` with
+ * its AS3 name, for `getQualifiedClassName` and `getDefinitionByName`.
  */
 import { int, uint } from "./coerce.ts";
 
@@ -29,6 +30,41 @@ export function embed(source: string, attributes: Readonly<Record<string, string
 		static readonly source = source;
 		static readonly attributes = attributes;
 	};
+}
+
+/** Each class's AS3 name, such as "classes.Scenes.NPCs::CelessScene", and each class by its dotted name. */
+const classNames = new Map<unknown, string>([[Map, "flash.utils::Dictionary"]]);
+const classesByName = new Map<string, Function>([["flash.utils.Dictionary", Map]]);
+
+/**
+ * `static { registerClass(Foo, "pkg::Foo"); }`, first in each converted class
+ * body, so the name exists before the class's own static initializers run:
+ * Enum's constructor asks for it while an enum's constants are created.
+ */
+export function registerClass(cls: Function, name: string): void {
+	classNames.set(cls, name);
+	classesByName.set(name.replace("::", "."), cls);
+}
+
+/**
+ * flash.utils.getQualifiedClassName: the AS3 name of a value's class, or of a
+ * class. Saves store some NPCs by it, and getDefinitionByName finds them again.
+ * shortcut: an unregistered class or function gives its JavaScript name, where AS3 gives a file-private
+ * class a compiler-numbered name and a plain function "Function". Upstream asks only for package classes.
+ */
+export function getQualifiedClassName(value: unknown): string {
+	if (value === null) return "null";
+	if (value === undefined) return "void";
+	if (typeof value === "number") return isType(value, int) ? "int" : "Number";
+	const cls = typeof value === "function" ? value : Object.getPrototypeOf(Object(value))?.constructor;
+	return classNames.get(cls) ?? cls?.name ?? "Object";
+}
+
+/** flash.utils.getDefinitionByName, for registered classes. Takes "pkg.Foo" or "pkg::Foo", and throws AS3's error for any other name. */
+export function getDefinitionByName(name: string): any {
+	const cls = classesByName.get(name.replace("::", "."));
+	if (!cls) throw new ReferenceError(`Error #1065: Variable ${name} is not defined.`);
+	return cls;
 }
 
 /** AS3 `trace(...)`: arguments joined by spaces, like the Flash debug log. */

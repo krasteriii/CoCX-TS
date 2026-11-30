@@ -1,7 +1,7 @@
 // AS3 behaviours that JavaScript doesn't have, and the helpers that restore them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asType, defineInterface, eachValue, implementInterfaces, isType } from "../src/as3/builtins.ts";
+import { asType, defineInterface, eachValue, getDefinitionByName, getQualifiedClassName, implementInterfaces, isType, registerClass } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
 import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
@@ -108,6 +108,37 @@ test("isType and asType check AS3 interfaces, their bases, and subclasses of imp
 	const stat = new BuffStat();
 	assert.equal(asType(stat, Jsonable), stat);
 	assert.equal(asType(stat, Encounter), null);
+});
+
+test("getQualifiedClassName gives AS3 names, already while the class's static initializers run", () => {
+	// Like upstream's Enum: the constructor asks for the class name while the enum's static constants are created.
+	class Enum {
+		readonly typeName = getQualifiedClassName(this);
+	}
+	class CockTypes extends Enum {
+		static { registerClass(CockTypes, "classes::CockTypes"); }
+		static readonly HUMAN = new CockTypes();
+	}
+	class Unregistered extends CockTypes {}
+	assert.equal(CockTypes.HUMAN.typeName, "classes::CockTypes");
+	assert.equal(getQualifiedClassName(CockTypes), "classes::CockTypes");
+	assert.equal(getQualifiedClassName(new Unregistered()), "Unregistered", "a subclass doesn't take its base's name");
+	const builtins: [unknown, string][] = [
+		[null, "null"], [undefined, "void"], [3, "int"], [2.5, "Number"], ["s", "String"], [true, "Boolean"], [[], "Array"],
+		[{}, "Object"], [Object.create(null), "Object"], [new Map(), "flash.utils::Dictionary"], [int, "int"], [String, "String"],
+	];
+	for (const [value, name] of builtins) assert.equal(getQualifiedClassName(value), name, String(name));
+});
+
+test("getDefinitionByName finds a registered class by either form of its name, and throws for others as AS3 does", () => {
+	class CelessScene {
+		static { registerClass(CelessScene, "classes.Scenes.NPCs::CelessScene"); }
+	}
+	// Saves store the name getQualifiedClassName gives; Flash code writes the dotted form.
+	assert.equal(getDefinitionByName(getQualifiedClassName(new CelessScene())), CelessScene);
+	assert.equal(getDefinitionByName("classes.Scenes.NPCs.CelessScene"), CelessScene);
+	assert.equal(getDefinitionByName("flash.utils.Dictionary"), Map);
+	assert.throws(() => getDefinitionByName("classes.Scenes.NPCs::Nobody"), ReferenceError);
 });
 
 test("eachValue visits what AS3 for each visits", () => {

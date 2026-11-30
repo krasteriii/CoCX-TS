@@ -158,6 +158,17 @@ test("every Dictionary the game uses becomes a Map, except where code reads it a
 	]);
 });
 
+test("class names convert, so saves find NPCs by the AS3 name a Flash save stored", { skip }, () => {
+	const left: string[] = [];
+	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
+		if (!/getQualifiedClassName|getDefinitionByName/.test(file.src)) continue;
+		for (const d of convertFile(corpus(), file).diagnostics) if (/getQualifiedClassName|getDefinitionByName|"Class"/.test(d.message)) left.push(`${file.path}:${d.line} ${d.message}`);
+	}
+	assert.deepEqual(left, []);
+	const celess = convertFile(corpus(), corpus().files.get("classes/Scenes/NPCs/CelessScene.as")!).code;
+	assert.ok(celess.includes(`static { registerClass(CelessScene, "classes.Scenes.NPCs::CelessScene"); }`));
+});
+
 test("converted Bazaar.as matches the hand port", { skip }, () => {
 	const converted = convertFile(corpus(), corpus().files.get("classes/Scenes/Places/Bazaar.as")!);
 	assert.deepEqual(converted.diagnostics, [], "nothing in Bazaar.as is left to convert by hand");
