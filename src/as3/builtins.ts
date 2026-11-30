@@ -7,7 +7,8 @@
  * classes call `implementInterfaces`. Every class calls `registerClass` with
  * its AS3 name, for `getQualifiedClassName` and `getDefinitionByName`.
  * It also stands in for the few Flash and Flex library classes game logic
- * uses: `IllegalOperationError`, `NumberFormatter` and mx.logging's `Log`.
+ * uses: `IllegalOperationError`, `NumberFormatter`, mx.logging's `Log`, and
+ * `Proxy`, which DefaultDict extends.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -168,6 +169,47 @@ export const Log = {
 		};
 		return { category, debug: at("DEBUG", console.debug, true), info: at("INFO", console.info, true), warn: at("WARN", console.warn) };
 	},
+};
+
+/**
+ * flash.utils.Proxy, which DefaultDict extends so the flags and achievements
+ * tables read every unset entry as 0. As in AS3, reading, writing, `in` and
+ * `delete` on a name the class doesn't declare go to the subclass's
+ * getProperty, setProperty, hasProperty and deleteProperty, and its declared
+ * fields and methods are reached directly. The constructor returns a
+ * JavaScript Proxy around the instance to do that, so `this` in a subclass's
+ * constructor and methods is the proxy, as AS3's `this` is.
+ * shortcut: callProperty and for-in's nextNameIndex, nextName and nextValue are never called. JavaScript can't
+ * tell `p.f()` from reading `p.f`, and upstream only reads, writes and counts flags. Add an ownKeys trap if game code loops over one.
+ */
+export class Proxy {
+	constructor() {
+		// Field initializers of the subclass define their fields through the proxy, which passes them to the instance.
+		return new globalThis.Proxy(this, proxyTraps);
+	}
+
+	// AS3's defaults, for a handler a subclass doesn't override.
+	getProperty(_name: any): any { throw notImplemented("getProperty"); }
+	setProperty(_name: any, _value: any): void { throw notImplemented("setProperty"); }
+	hasProperty(_name: any): boolean { throw notImplemented("hasProperty"); }
+	deleteProperty(_name: any): boolean { throw notImplemented("deleteProperty"); }
+	callProperty(_name: any, ..._args: any[]): any { throw notImplemented("callProperty"); }
+	nextNameIndex(_index: number): number { throw notImplemented("nextNameIndex"); }
+	nextName(_index: number): string { throw notImplemented("nextName"); }
+	nextValue(_index: number): any { throw notImplemented("nextValue"); }
+}
+
+function notImplemented(handler: string): IllegalOperationError {
+	return new IllegalOperationError(`Error #2088: The Proxy class does not implement ${handler}. It must be overridden by a subclass.`);
+}
+
+/** Symbols and the names the instance has, its fields and methods, are its own. Every other name goes to its handlers. */
+const own = (target: object, key: string | symbol): boolean => typeof key === "symbol" || key in target;
+const proxyTraps: ProxyHandler<Proxy> = {
+	get: (target, key, receiver) => own(target, key) ? Reflect.get(target, key, receiver) : target.getProperty(key),
+	set: (target, key, value, receiver) => own(target, key) ? Reflect.set(target, key, value, receiver) : (target.setProperty(key, value), true),
+	has: (target, key) => own(target, key) ? Reflect.has(target, key) : target.hasProperty(key),
+	deleteProperty: (target, key) => own(target, key) ? Reflect.deleteProperty(target, key) : target.deleteProperty(key),
 };
 
 type Constructor<T> = abstract new (...args: any[]) => T;

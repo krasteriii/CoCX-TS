@@ -1,7 +1,7 @@
 // AS3 behaviours that JavaScript doesn't have, and the helpers that restore them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asType, CONFIG, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, NumberFormatter, registerClass } from "../src/as3/builtins.ts";
+import { asType, CONFIG, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, NumberFormatter, Proxy, registerClass } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
 import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
@@ -185,6 +185,26 @@ test("IllegalOperationError is an Error that is and catch can tell apart", () =>
 	assert.ok(isType(e, IllegalOperationError) && isType(e, Error));
 	assert.ok(!isType(new Error("x"), IllegalOperationError));
 	assert.equal(String(e), "IllegalOperationError: This class cannot be instantiated.");
+});
+
+test("Proxy sends names its subclass doesn't declare to the handlers, and throws AS3's error for a handler left out", () => {
+	class Echo extends Proxy {
+		seen: string[] = [];
+		label = "echo";
+
+		override getProperty(name: any): any {
+			this.seen.push(name);
+			return `<${name}>`;
+		}
+	}
+	const echo = new Echo() as Echo & Record<string, any>;
+	assert.equal(echo.label, "echo", "a declared field is read directly");
+	assert.equal(echo.colour, "<colour>");
+	assert.deepEqual(echo.seen, ["colour"], "inside a handler, this.seen is the field, not a handler call");
+	echo.label = "changed";
+	assert.equal(echo.label, "changed", "writing a declared field stores it");
+	assert.ok(isType(echo, Echo) && isType(echo, Proxy));
+	assert.throws(() => { echo.colour = 1; }, (e) => e instanceof IllegalOperationError && e.message === "Error #2088: The Proxy class does not implement setProperty. It must be overridden by a subclass.");
 });
 
 test("NumberFormatter formats as Flex's does with its en_US defaults", () => {

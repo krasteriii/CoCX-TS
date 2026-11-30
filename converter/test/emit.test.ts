@@ -699,6 +699,55 @@ test("game logic's Flash and Flex classes become runtime helpers, and `extends O
 	assert.equal(Stats.category(), "classes.Stats");
 });
 
+test("a flash.utils.Proxy subclass extends the runtime helper, with its flash_proxy handlers as plain methods", async () => {
+	// The shape of upstream's DefaultDict, the type of the flags table.
+	const sources: [string, string][] = [["classes/Table.as", `package classes {
+	import flash.utils.Proxy;
+	import flash.utils.flash_proxy;
+
+	public dynamic class Table extends Proxy {
+		private var _dict:Object;
+		private var size:int = 10;
+
+		public function Table(_size:int = 10) {
+			size = _size;
+			_dict = new Object();
+		}
+
+		override flash_proxy function hasProperty(name:*):Boolean { return true; }
+
+		override flash_proxy function getProperty(name:*):* {
+			if (name == "length") return size;
+			return name in _dict ? _dict[name] : 0;
+		}
+
+		override flash_proxy function setProperty(name:*, value:*):void {
+			if (value != 0) _dict[name] = value;
+			else delete _dict[name];
+		}
+
+		override flash_proxy function deleteProperty(name:*):Boolean { return delete _dict[name]; }
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const table = convertFile(corpus, corpus.files.get("classes/Table.as")!);
+	assert.deepEqual(table.diagnostics, []);
+	has("export class Table extends Proxy", table);
+	has("constructor(_size:int = 10) { super();", table);
+	has("override getProperty(name:any):any {", table);
+	has(`import { Proxy, registerClass } from "../as3/builtins.ts";`, table);
+	const js = stripTypeScriptTypes(table.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Table } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	const flags = new Table(3500);
+	assert.equal(flags[212], 0, "an unset entry reads as 0");
+	flags[212]++;
+	assert.equal(flags[212], 1);
+	assert.equal(flags.length, 3500, "save code counts flags through length, which getProperty answers");
+	assert.ok(999 in flags, "hasProperty answers in");
+	delete flags[212];
+	assert.equal(flags[212], 0);
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);
