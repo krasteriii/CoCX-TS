@@ -665,6 +665,14 @@ export function asType(value: unknown, type: unknown): unknown {
 	return isType(value, type) ? value : null;
 }
 
+/** AS3 `Type(value)` for a class or interface: null stays null, a value of that type is itself, and anything else throws. */
+export function cast<T>(value: unknown, type: Constructor<T>): T | null;
+export function cast(value: unknown, type: unknown): any;
+export function cast(value: unknown, type: unknown): unknown {
+	if (value === null || value === undefined || isType(value, type)) return value ?? null;
+	throw new TypeError(`Error #1034: Type Coercion failed: cannot convert ${String(value)} to ${(type as { name: string }).name}.`);
+}
+
 /**
  * What `for each (v in collection)` visits: an array's elements, a Map's
  * values, an XMLList's items, an XML node itself, or an object's own

@@ -26,7 +26,7 @@ export interface Converted {
 const COERCE = "as3/coerce.ts";
 const BUILTINS = "as3/builtins.ts";
 const HELPERS = new Map([
-	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
+	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["cast", BUILTINS], ["eachValue", BUILTINS],
 	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", BUILTINS],
 	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS], ["describeType", BUILTINS],
 	["IllegalOperationError", BUILTINS], ["ArgumentError", BUILTINS], ["NumberFormatter", BUILTINS], ["Log", BUILTINS], ["ILogger", BUILTINS], ["TraceTarget", BUILTINS],
@@ -42,6 +42,8 @@ export const LOAD_ORDER_MODULE = "all.ts";
  */
 const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "describeType", "XML", "XMLList",
 	"IllegalOperationError", "ArgumentError", "NumberFormatter", "Log", "TraceTarget", "LogEventLevel", "Proxy", "Keyboard", "SharedObject", "URLRequest", "navigateToURL", "Security", "ByteArray", "FileReference"]);
+/** The helper classes that `Foo(x)` casts to. Calling an Error class creates one instead, as in JavaScript, and XML(x) converts. */
+const CAST_HELPERS = new Set(["NumberFormatter", "TraceTarget", "Proxy", "Keyboard", "SharedObject", "URLRequest", "Security", "ByteArray", "FileReference"]);
 
 /**
  * The E4X methods of XML and XMLList (src/as3/xml.ts), by the type they return.
@@ -1157,7 +1159,21 @@ class Emitter {
 		// AS3's conversion function XML(value).
 		if (e.callee.kind === "Ident" && e.callee.name === "XML" && !this.lookup(ctx, "XML")) this.edits.insert(e.callee.end, ".from");
 		for (const a of e.args) this.expr(a, ctx);
+		// AS3's cast `Foo(x)` to a class or interface, which JavaScript can't call without `new`.
+		if (e.callee.kind === "Ident" && e.args.length === 1 && this.isCastType(e.callee.name, ctx)) {
+			const type = this.edits.take(this.src, e.callee.start, e.callee.end);
+			const value = this.edits.take(this.src, e.args[0].start, e.args[0].end);
+			this.edits.replace(e.start, e.end, `${this.useHelper("cast")}(${value}, ${type})`);
+			return;
+		}
 		if (target) this.coerceArgs(e.args, target, ctx);
+	}
+
+	/** Whether `name`, as `ident` resolves it, is a class, an interface or a helper class. */
+	private isCastType(name: string, ctx: Ctx): boolean {
+		if (this.lookup(ctx, name) || (ctx.cls && this.corpus.findMember(ctx.cls, name))) return false;
+		const def = this.corpus.resolve(name, this.file);
+		return def ? def.kind === "class" : CAST_HELPERS.has(name);
 	}
 
 	private coerceArgs(args: A.Expr[], target: { fn: A.FunctionNode; file: SourceFile }, ctx: Ctx): void {
