@@ -262,6 +262,30 @@ test("GamedataExporter, which saves its export as a file, converts with nothing 
 	assert.deepEqual(left, []);
 });
 
+test("CoC's registerClassAlias calls convert, so a CockTypesEnum in a save's flags reads back as one, as in Flash", { skip }, async () => {
+	const coc = convertFile(corpus(), corpus().files.get("classes/CoC.as")!);
+	assert.deepEqual(coc.diagnostics.filter((d) => d.message.includes(`"registerClassAlias"`)), []);
+	assert.ok(coc.code.includes(`registerClassAlias("CockTypesEnum", CockTypesEnum);`));
+	// The converted enum classes, with Enum standing in for the load-order module CockTypesEnum imports it from.
+	const moduleUrl = (path: string, all = "") => `data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(convertFile(corpus(), corpus().files.get(path)!).code)
+		.replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`).replaceAll(`"../all.ts"`, `"${all}"`))}`;
+	const { CockTypesEnum } = await import(moduleUrl("classes/CockTypesEnum.as", moduleUrl("classes/Enum.as")));
+	const { ByteArray, isType, registerClassAlias } = await import("../../src/as3/builtins.ts");
+	registerClassAlias("CockTypesEnum", CockTypesEnum);
+
+	// LatexGirl sets flags[GOO_DICK_TYPE] = CockTypesEnum.DOG, and saveGameObject stores the flags as they are.
+	// Flash writes it as the alias, then Enum.writeExternal's index.
+	const dog = [0x0a, 0x07, 0x1b, ...new TextEncoder().encode("CockTypesEnum"), 0, 0, 0, CockTypesEnum.DOG.Index];
+	const written = new ByteArray();
+	written.writeObject(CockTypesEnum.DOG);
+	written.position = 0;
+	assert.deepEqual(Array.from({ length: written.length }, () => written.readUnsignedByte()), dog);
+	written.position = 0;
+	const loaded = written.readObject();
+	assert.ok(isType(loaded, CockTypesEnum), "loadGameObject keeps a flag that is a CockTypesEnum, instead of resetting the goo girl's to human");
+	assert.equal(loaded.Index, CockTypesEnum.DOG.Index);
+});
+
 test("CockTypesEnum, which loads each cock in a save, converts, and no file the game builds still calls a class without new", { skip }, () => {
 	assert.deepEqual(convertFile(corpus(), corpus().files.get("classes/CockTypesEnum.as")!).diagnostics, []);
 	// AS3's cast `Foo(x)`: a class name called, not after `new`, `.` or `function`. FileReference is the one helper class upstream casts to.

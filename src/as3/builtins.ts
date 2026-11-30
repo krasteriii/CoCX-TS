@@ -12,7 +12,8 @@
  * the types of the `IExternalizable` interface that Enum implements,
  * `Keyboard`'s key codes, `SharedObject`, the local storage saves use,
  * `navigateToURL` with its `URLRequest`, `ByteArray`, whose AMF3 save
- * files are written in, and `FileReference`, which saves one as a file.
+ * files are written in, `registerClassAlias`, which names the classes AMF3
+ * stores, and `FileReference`, which saves one as a file.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -163,9 +164,11 @@ export interface ILogger {
 }
 
 /**
- * flash.utils.IExternalizable, which Enum implements. Flash's AMF serializer
- * calls these to store an enum value in a save as its index alone. It's a type
- * only: upstream never checks `is IExternalizable`, and saves are platform code.
+ * flash.utils.IExternalizable, which Enum implements. ByteArray calls these to
+ * store an enum value as its index alone, as Flash's AMF serializer does. It's a
+ * type only: upstream never checks `is IExternalizable`, so ByteArray treats an
+ * instance of a class registered with registerClassAlias as externalizable when
+ * it has writeExternal.
  */
 export interface IExternalizable {
 	writeExternal(output: IDataOutput): void;
@@ -182,6 +185,24 @@ export interface IDataOutput {
 	writeInt(value: int): void;
 }
 
+/** The classes registerClassAlias has named, both ways. */
+const aliasOfClass = new Map<Function, string>();
+const classOfAlias = new Map<string, new () => any>();
+
+/**
+ * flash.net.registerClassAlias. CoC registers 12 classes with it, so that AMF3 stores their instances under that name
+ * and reads them back as instances. The one kind a save holds is an enum value: LatexGirl keeps a CockTypesEnum in
+ * flags[GOO_DICK_TYPE], and saveGameObject stores the flags as they are. Enums are externalizable, so ByteArray writes
+ * one as its alias and what writeExternal writes, its index. It reads one back as Flash does: it creates the class with
+ * no arguments and calls readExternal, so the copy has the index but isn't the constant itself.
+ * shortcut: an instance of a registered class that isn't externalizable is still written without its name and read as a
+ * plain object, since saves copy everything else into plain objects. Write and read it as its class if game code stores one.
+ */
+export function registerClassAlias(aliasName: string, classObject: new () => any): void {
+	aliasOfClass.set(classObject, aliasName);
+	classOfAlias.set(aliasName, classObject);
+}
+
 /** A property as AS3 sets one, so a "__proto__" key read from a file is a property and doesn't change the object's prototype. */
 const define = (object: object, key: string, value: unknown) =>
 	Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
@@ -192,11 +213,11 @@ const define = (object: object, key: string, value: unknown) =>
  * with writeUTFBytes. As in Flash, each call writes or reads at `position` and moves it on, and reading past the end
  * throws. FileReference.save saves one as a file. Loading a file is platform code, which puts the bytes in with writeByte.
  * shortcut: writeObject writes plain data, which is what saves hold: undefined, null, booleans, numbers, strings,
- * arrays with their named properties, and objects. An object is written as its own enumerable properties with no class
- * name, as Flash writes a class it has no alias for, and a function as undefined. A Date, Map, XML or other built-in
- * throws. readObject reads an object of a named class as a plain object, since registerClassAlias isn't converted, and
- * throws on an externalizable one, whose format only its class knows, and on the types writeObject throws on.
- * Write the others if game code stores them.
+ * arrays with their named properties, objects, and enum values (see registerClassAlias). An object is written as its
+ * own enumerable properties with no class name, as Flash writes a class it has no alias for, and a function as
+ * undefined. A Date, Map, XML or other built-in throws. readObject reads an object of a named class as a plain object,
+ * and throws on an externalizable one whose class has no alias, since only its class knows its format, and on the types
+ * writeObject throws on. Write the others if game code stores them.
  */
 export class ByteArray {
 	position: uint = 0;
@@ -220,6 +241,16 @@ export class ByteArray {
 		return this.#bytes.slice(this.position, this.position += count);
 	}
 
+	/** A 32-bit signed integer, big-endian as Flash's default. Enum.writeExternal stores an enum value's index with it. */
+	writeInt(value: int): void {
+		for (let shift = 24; shift >= 0; shift -= 8) this.writeByte(value >> shift);
+	}
+
+	readInt(): int {
+		const [a, b, c, d] = this.#take(4);
+		return a << 24 | b << 16 | c << 8 | d;
+	}
+
 	writeUTFBytes(value: string): void {
 		for (const b of new TextEncoder().encode(value)) this.writeByte(b);
 	}
@@ -228,7 +259,8 @@ export class ByteArray {
 		// Each call has its own reference tables, as in Flash.
 		const strings = new Map<string, number>();
 		const objects = new Map<object, number>();
-		let wroteTraits = false;
+		// Each class name's traits, by their index: written with the first object of that class, and referred to after.
+		const traits = new Map<string, number>();
 		// AMF3's variable-length 29-bit unsigned integer: 7 bits a byte with the high bit set when more follow, 8 in a 4th.
 		const u29 = (n: number) => {
 			if (n >= 0x200000) {
@@ -250,6 +282,12 @@ export class ByteArray {
 		const properties = (value: any, keys: string[]) => {
 			for (const key of keys) string(key), write(value[key]);
 			string("");
+		};
+		const writeTraits = (className: string, header: number) => {
+			const ref = traits.get(className);
+			if (ref !== undefined) return u29(ref << 2 | 1);
+			traits.set(className, traits.size);
+			u29(header), string(className);
 		};
 		const write = (value: any): void => {
 			if (value === undefined || typeof value === "function") return this.writeByte(0x00);
@@ -279,9 +317,14 @@ export class ByteArray {
 			objects.set(value, objects.size);
 			const keys = Object.keys(value);
 			if (!isArray) {
-				// Its traits: no class name, no sealed members, dynamic. Later objects refer to them, as Flash's do.
-				if (wroteTraits) u29(0x01);
-				else u29(0x0b), string(""), wroteTraits = true;
+				const alias = aliasOfClass.get(value.constructor);
+				if (alias !== undefined && typeof value.writeExternal === "function") {
+					// Externalizable: its class name, then whatever writeExternal writes.
+					writeTraits(alias, 0x07);
+					return value.writeExternal(this);
+				}
+				// No class name, no sealed members, dynamic.
+				writeTraits("", 0x0b);
 				return properties(value, keys);
 			}
 			// The dense part runs up to the first hole. Object.keys lists indices first, in order, so they're its first keys.
@@ -297,7 +340,7 @@ export class ByteArray {
 	readObject(): any {
 		const strings: string[] = [];
 		const objects: object[] = [];
-		const traits: { names: string[]; dynamic: boolean }[] = [];
+		const traits: { className: string; externalizable: boolean; names: string[]; dynamic: boolean }[] = [];
 		const byte = () => this.readUnsignedByte();
 		// A save file comes from the player, so a broken one throws rather than reading as something else.
 		const ref = <T>(table: T[], index: number): T => {
@@ -351,12 +394,18 @@ export class ByteArray {
 					let type;
 					if (!(u & 2)) type = ref(traits, u >> 2);
 					else {
-						const className = string();
-						if (u & 4) throw new TypeError(`Reading the externalizable class "${className}" from AMF3 isn't implemented`);
-						type = { dynamic: (u & 8) !== 0, names: [] as string[] };
+						type = { className: string(), externalizable: (u & 4) !== 0, dynamic: (u & 8) !== 0, names: [] as string[] };
 						// One at a time, so a count read from a broken file runs out of bytes before it allocates.
-						for (let i = u >> 4; i > 0; i--) type.names.push(string());
+						if (!type.externalizable) for (let i = u >> 4; i > 0; i--) type.names.push(string());
 						traits.push(type);
+					}
+					if (type.externalizable) {
+						const cls = classOfAlias.get(type.className);
+						if (!cls) throw new TypeError(`Reading the externalizable class "${type.className}" from AMF3 needs registerClassAlias for it`);
+						const object = new cls();
+						objects.push(object);
+						object.readExternal(this);
+						return object;
 					}
 					const object = {};
 					objects.push(object);
