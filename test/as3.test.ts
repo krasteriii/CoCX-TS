@@ -1,7 +1,7 @@
 // AS3 behaviours that JavaScript doesn't have, and the helpers that restore them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asType, CONFIG, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, NumberFormatter, Proxy, registerClass } from "../src/as3/builtins.ts";
+import { asType, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, LogEventLevel, NumberFormatter, Proxy, registerClass, TraceTarget } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
 import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
@@ -217,24 +217,29 @@ test("NumberFormatter formats as Flex's does with its en_US defaults", () => {
 	for (const [value, text] of cases) assert.equal(nf.format(value), text, String(value));
 });
 
-test("Log writes WARN and up to the console, and DEBUG and INFO too in debug builds, as upstream's trace target did", (t) => {
+test("Log writes nothing until a target is added, then traces what the target's level lets through, as Flex's TraceTarget does", (t) => {
 	const lines: string[] = [];
-	for (const method of ["debug", "info", "warn"] as const) t.mock.method(console, method, (text: string) => lines.push(`${method}: ${text}`));
-	assert.doesNotThrow(() => Log.addTarget({}), "CoC.setUpLogging adds its trace target while modules load");
+	t.mock.method(console, "log", (text: string) => lines.push(text));
+	t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 2, 5, 9, 5, 7, 42).getTime() });
 	const logger = Log.getLogger("classes.StatusEffects.TemporaryBuff");
 	assert.equal(logger.category, "classes.StatusEffects.TemporaryBuff");
+	logger.warn("Not found external");
+	assert.deepEqual(lines, [], "no target yet");
+	// What CoC.setUpLogging adds in a release build.
+	const target = new TraceTarget();
+	target.level = LogEventLevel.WARN;
+	target.includeDate = target.includeTime = target.includeCategory = target.includeLevel = true;
+	Log.addTarget(target);
 	logger.debug("buffHost()");
 	logger.info("Loaded external");
 	logger.warn("Not found external");
-	assert.deepEqual(lines, ["warn: [WARN] classes.StatusEffects.TemporaryBuff Not found external"]);
-	CONFIG.debug = true;
-	try {
-		logger.debug("buffHost()");
-		logger.info("Loaded external");
-	} finally {
-		CONFIG.debug = false;
-	}
-	assert.deepEqual(lines.slice(1), ["debug: [DEBUG] classes.StatusEffects.TemporaryBuff buffHost()", "info: [INFO] classes.StatusEffects.TemporaryBuff Loaded external"]);
+	assert.deepEqual(lines, ["3/5/2026 09:05:07.042 [WARN] classes.StatusEffects.TemporaryBuff Not found external"], "the date unpadded, the time padded");
+	// A debug build sets DEBUG. With every include off, as Flex's defaults are, only the message is left.
+	target.level = LogEventLevel.DEBUG;
+	target.includeDate = target.includeTime = target.includeCategory = target.includeLevel = false;
+	logger.debug("buffHost()");
+	logger.info("Loaded external");
+	assert.deepEqual(lines.slice(1), ["buffHost()", "Loaded external"]);
 });
 
 test("eachValue visits what AS3 for each visits", () => {
