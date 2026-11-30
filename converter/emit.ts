@@ -31,7 +31,7 @@ const HELPERS = new Map([
 	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS], ["describeType", BUILTINS],
 	["IllegalOperationError", BUILTINS], ["ArgumentError", BUILTINS], ["NumberFormatter", BUILTINS], ["Log", BUILTINS], ["ILogger", BUILTINS], ["TraceTarget", BUILTINS],
 	["LogEventLevel", BUILTINS], ["Proxy", BUILTINS], ["IExternalizable", BUILTINS], ["IDataInput", BUILTINS], ["IDataOutput", BUILTINS],
-	["Keyboard", BUILTINS], ["SharedObject", BUILTINS], ["URLRequest", BUILTINS], ["navigateToURL", BUILTINS], ["Security", BUILTINS], ["ByteArray", BUILTINS], ["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
+	["Keyboard", BUILTINS], ["SharedObject", BUILTINS], ["URLRequest", BUILTINS], ["navigateToURL", BUILTINS], ["Security", BUILTINS], ["ByteArray", BUILTINS], ["FileReference", BUILTINS], ["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
@@ -41,7 +41,7 @@ export const LOAD_ORDER_MODULE = "all.ts";
  * are types only, so they're not here: see mapType.
  */
 const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "describeType", "XML", "XMLList",
-	"IllegalOperationError", "ArgumentError", "NumberFormatter", "Log", "TraceTarget", "LogEventLevel", "Proxy", "Keyboard", "SharedObject", "URLRequest", "navigateToURL", "Security", "ByteArray"]);
+	"IllegalOperationError", "ArgumentError", "NumberFormatter", "Log", "TraceTarget", "LogEventLevel", "Proxy", "Keyboard", "SharedObject", "URLRequest", "navigateToURL", "Security", "ByteArray", "FileReference"]);
 
 /**
  * The E4X methods of XML and XMLList (src/as3/xml.ts), by the type they return.

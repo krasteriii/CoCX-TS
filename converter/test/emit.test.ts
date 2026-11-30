@@ -1081,6 +1081,61 @@ test("flash.utils.ByteArray becomes the runtime helper, and copies save data thr
 	assert.equal(exported.length, 23);
 });
 
+test("flash.net.FileReference becomes the runtime helper, and saves a ByteArray as a download", async (t) => {
+	// The shape of GamedataExporter.exportGameData.
+	const sources: [string, string][] = [["classes/Exporter.as", `package classes {
+	import flash.net.FileReference;
+	import flash.utils.ByteArray;
+
+	public class Exporter {
+		public static function exportGameData(text:String):void {
+			var file:FileReference = new FileReference();
+			var bytes:ByteArray    = new ByteArray();
+			bytes.writeUTFBytes("let ExportedGamedata=");
+			bytes.writeUTFBytes(text);
+			file.save(bytes, "gamedata.js");
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const exporter = convertFile(corpus, corpus.files.get("classes/Exporter.as")!);
+	assert.deepEqual(exporter.diagnostics, []);
+	has(`import { ByteArray, FileReference, registerClass } from "../as3/builtins.ts";`, exporter);
+	has(`var file:FileReference = new FileReference();`, exporter);
+	const js = stripTypeScriptTypes(exporter.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Exporter } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	assert.doesNotThrow(() => Exporter.exportGameData("{}"), "without a page, as in Node, nothing is saved");
+
+	const links: { href: string; download: string; clicked: boolean }[] = [];
+	const document = { createElement: () => (links.push({ href: "", download: "", clicked: false, click() { this.clicked = true; } } as any), links.at(-1)) };
+	Object.defineProperty(globalThis, "document", { value: document, configurable: true });
+	t.after(() => delete (globalThis as any).document);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { resolveObjectURL } = await import("node:buffer");
+	const saved = async (i: number) => new Uint8Array(await resolveObjectURL(links[i].href)!.arrayBuffer());
+
+	Exporter.exportGameData(`{"name":"Ålice"}`);
+	assert.equal(links[0].download, "gamedata.js");
+	assert.equal(links[0].clicked, true);
+	assert.equal(new TextDecoder().decode(await saved(0)), `let ExportedGamedata={"name":"Ålice"}`);
+
+	// Saves.saveGameObject writes the save, so position is at its end; the whole ByteArray is saved, and position stays.
+	const { ByteArray, FileReference } = await import("../../src/as3/builtins.ts");
+	const bytes = new ByteArray();
+	bytes.writeObject({ data: { short: "Jay" } });
+	const end = bytes.position;
+	new FileReference().save(bytes, null);
+	assert.equal(bytes.position, end);
+	assert.equal(links[1].download, "", "with no name, the browser picks one");
+	const copy = new ByteArray();
+	for (const b of await saved(1)) copy.writeByte(b);
+	copy.position = 0;
+	assert.deepEqual(copy.readObject(), { data: { short: "Jay" } });
+
+	t.mock.timers.tick(40_000);
+	assert.equal(resolveObjectURL(links[0].href), undefined, "the file's URL is let go once the download has read it");
+});
+
 test("flash.events.Event as a type is the browser's Event, and as a value it's still reported", () => {
 	// IncludeStmt's callback for CoCLoader.loadText, and the CoCLoader code that calls it.
 	const sources: [string, string][] = [["classes/Loads.as", `package classes {
