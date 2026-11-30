@@ -135,6 +135,29 @@ test("every [Embed] the game builds converts, naming a file that exists in the c
 	assert.deepEqual(paths.filter((p) => !tree.has(p)), []);
 });
 
+test("every Dictionary the game uses becomes a Map, except where code reads it as an object", { skip }, () => {
+	// The files that might use one: those naming the type or a public member declared as one.
+	const members = new Set<string>();
+	for (const def of corpus().defs.values()) {
+		if (def.kind !== "class") continue;
+		for (const m of def.members.values()) if (!m.private && [m.type, m.fn?.returnType].some((t) => t?.name === "Dictionary")) members.add(m.name);
+	}
+	const usesOne = new RegExp(`\\b(?:Dictionary|${[...members].join("|")})\\b`);
+	const left: string[] = [];
+	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
+		if (!usesOne.test(file.src)) continue;
+		for (const d of convertFile(corpus(), file).diagnostics) if (d.message.includes("Dictionary")) left.push(`${file.path}:${d.line} ${d.message}`);
+	}
+	assert.deepEqual(left.sort(), [
+		// Utils.objectEntries(o:Object) and Utils.values(o:Object) read their argument with for-in and o[k].
+		'classes/Items/EnchantmentLib.as:391 Dictionary stored as "Object" is not converted yet',
+		// An upstream bug: a Dictionary has no length, so count() reads the entry named "length" and returns NaN.
+		"classes/PerkManager.as:113 Property access on a Dictionary is not converted yet",
+		'classes/Scenes/Crafting/AlchemyExtraction.as:230 Dictionary stored as "Object" is not converted yet',
+		'classes/Scenes/DebugMenu.as:453 Dictionary stored as "Object" is not converted yet',
+	]);
+});
+
 test("converted Bazaar.as matches the hand port", { skip }, () => {
 	const converted = convertFile(corpus(), corpus().files.get("classes/Scenes/Places/Bazaar.as")!);
 	assert.deepEqual(converted.diagnostics, [], "nothing in Bazaar.as is left to convert by hand");
