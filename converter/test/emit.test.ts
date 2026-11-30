@@ -164,6 +164,45 @@ test("is, as and for each use the runtime helpers", () => {
 	has("if (isType(this.thing, Thing)) (asType(this.thing, Thing)).weight = 2;");
 });
 
+test("interfaces get a runtime value and implementing classes register theirs, so is and as can check them", () => {
+	const sources: [string, string][] = [
+		["classes/internals/Jsonable.as", `package classes.internals {
+	public interface Jsonable {
+		function saveToObject():Object;
+	}
+}`],
+		["classes/internals/SaveableState.as", `package classes.internals {
+	public interface SaveableState extends Jsonable {
+		function resetState():void;
+	}
+}`],
+		["classes/Stat.as", `package classes {
+	import classes.internals.Jsonable;
+	import classes.internals.SaveableState;
+
+	public class Stat implements SaveableState {
+		public function saveToObject():Object { return {}; }
+		public function resetState():void {}
+		public static function saveable(o:*):Jsonable { return o is Jsonable ? o as Jsonable : null; }
+	}
+}`],
+	];
+	const corpus = new Corpus(sources);
+	const [jsonable, saveable, stat] = sources.map(([path]) => convertFile(corpus, corpus.files.get(path)!));
+	has(`export const Jsonable = defineInterface("Jsonable");`, jsonable);
+	has("export interface SaveableState extends Jsonable {", saveable);
+	has(`export const SaveableState = defineInterface("SaveableState", Jsonable);`, saveable);
+	has(`import { Jsonable } from "../../all.ts";`, saveable);
+	has("export class Stat implements SaveableState {", stat);
+	has("static { implementInterfaces(Stat, SaveableState); }", stat);
+	has("return isType(o, Jsonable) ? asType(o, Jsonable) : null;", stat);
+	has(`import { Jsonable, SaveableState } from "../all.ts";`, stat);
+	for (const out of [jsonable, saveable, stat]) {
+		assert.deepEqual(out.diagnostics, [], out.path);
+		assert.doesNotThrow(() => stripTypeScriptTypes(out.code), out.path);
+	}
+});
+
 test("closures keep the instance: function expressions become arrows, nested functions use self", () => {
 	has(`this.later(():void => { this.say("x"); });`);
 	has("helpers():void { const self = this;");
