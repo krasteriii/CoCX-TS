@@ -9,7 +9,8 @@
  * It also stands in for the few Flash and Flex library classes game logic
  * uses: `IllegalOperationError`, `NumberFormatter`, mx.logging's `Log`,
  * `TraceTarget` and `LogEventLevel`, and `Proxy`, which DefaultDict extends,
- * and the types of the `IExternalizable` interface that Enum implements.
+ * the types of the `IExternalizable` interface that Enum implements,
+ * `Keyboard`'s key codes, and `SharedObject`, the local storage saves use.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -193,6 +194,68 @@ export const Keyboard = Object.assign(class Keyboard {}, {
 	SEMICOLON: 186, EQUAL: 187, COMMA: 188, MINUS: 189, PERIOD: 190, SLASH: 191, BACKQUOTE: 192,
 	LEFTBRACKET: 219, BACKSLASH: 220, RIGHTBRACKET: 221, QUOTE: 222,
 } as const);
+
+/** Each shared object getLocal has given out this session, by its storage key. */
+const sharedObjects = new Map<string, SharedObject>();
+
+/**
+ * flash.net.SharedObject, Flash's local storage. Saves keeps the save slots and CoC_Main (achievements, settings and
+ * global flags) in it, and ControlBindings' quick-load hotkeys check that a slot exists. As in Flash, getLocal gives
+ * the same object for a name and path for the rest of the session, `data` holds its values, flush() stores them, and
+ * clear() deletes them and the stored copy. They're stored as JSON in the browser's localStorage.
+ * shortcut: JSON, where Flash writes AMF. NaN, ±Infinity and array holes come back as null, a property set to undefined
+ * is left out, and a Date or class instance comes back as plain data. Saves store plain data and check it with
+ * `== undefined`, which treats null alike, and the property count loadGameFromSharedObject checks has about 70 to spare.
+ * Store in a format that keeps types if game code saves more.
+ * shortcut: without localStorage, as in Node, nothing is stored, so a shared object lasts until the process exits.
+ */
+export class SharedObject {
+	readonly data: any;
+	readonly #key: string;
+
+	private constructor(key: string, data: object) {
+		this.#key = key;
+		this.data = data;
+	}
+
+	/** Upstream always passes localPath "/", which shares the object across the site. Flash's default, null, is the SWF's own path. */
+	static getLocal(name: string, localPath: string | null = null): SharedObject {
+		const key = JSON.stringify([localPath, name]);
+		let so = sharedObjects.get(key);
+		if (!so) {
+			// Parsed before it's kept, so a stored copy that doesn't parse throws every time and is never written over.
+			so = new SharedObject(key, JSON.parse(globalThis.localStorage?.getItem(key) ?? "{}"));
+			sharedObjects.set(key, so);
+		}
+		return so;
+	}
+
+	/** A full localStorage throws here, where Flash would ask the player for more space, so a failed save is never reported as saved. */
+	flush(): string {
+		globalThis.localStorage?.setItem(this.#key, JSON.stringify(this.data));
+		return "flushed";
+	}
+
+	clear(): void {
+		for (const name of Object.keys(this.data)) delete this.data[name];
+		globalThis.localStorage?.removeItem(this.#key);
+	}
+}
+
+// Flash also stores every shared object when the game closes, and savePermObject relies on it: it never flushes CoC_Main.
+// A hidden page is the last moment a browser reliably lets a page run.
+globalThis.document?.addEventListener("visibilitychange", () => {
+	if (document.visibilityState !== "hidden") return;
+	for (const so of sharedObjects.values()) {
+		// One that doesn't fit in what's left of localStorage doesn't stop the rest.
+		try {
+			so.flush();
+		}
+		catch (error) {
+			console.error(error);
+		}
+	}
+});
 
 /** mx.logging.LogEventLevel. A target logs the messages at its level and above. */
 export const LogEventLevel = { ALL: 0, DEBUG: 2, INFO: 4, WARN: 6, ERROR: 8, FATAL: 1000 } as const;

@@ -215,6 +215,10 @@ test("Enum, the base of every enum class, converts with nothing left by hand", {
 	assert.deepEqual(convertFile(corpus(), corpus().files.get("classes/Enum.as")!).diagnostics, []);
 });
 
+test("ControlBindings, whose quick-load hotkeys read the save slots, converts with nothing left by hand", { skip }, () => {
+	assert.deepEqual(convertFile(corpus(), corpus().files.get("classes/ControlBindings.as")!).diagnostics, []);
+});
+
 test("every Keyboard key code the game names is in the runtime helper", { skip }, () => {
 	const left: string[] = [];
 	for (const file of corpus().reachableFrom(ENTRY_POINT)) {

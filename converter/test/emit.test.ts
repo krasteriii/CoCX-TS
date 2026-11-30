@@ -856,6 +856,41 @@ test("flash.ui.Keyboard becomes the runtime helper, whose codes describeType lis
 	assert.equal(Keys.keyName(1000, "?"), "?");
 });
 
+test("flash.net.SharedObject becomes the runtime helper, as a value and as a type", async () => {
+	// The shapes of ControlBindings' quick-load hotkeys and Saves.restore.
+	const sources: [string, string][] = [["classes/Slots.as", `package classes {
+	import flash.net.SharedObject;
+
+	public class Slots {
+		public static function exists(slot:String):Boolean {
+			var saveFile:* = SharedObject.getLocal(slot, "/");
+			return saveFile.data.exists == true;
+		}
+
+		public static function restore(slotName:String):void {
+			var backupFile:SharedObject = SharedObject.getLocal(slotName + "_backup", "/");
+			var overwriteFile:SharedObject = SharedObject.getLocal(slotName, "/");
+			for (var prop:String in backupFile.data) {
+				overwriteFile.data[prop] = backupFile.data[prop];
+			}
+			overwriteFile.flush();
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const slots = convertFile(corpus, corpus.files.get("classes/Slots.as")!);
+	assert.deepEqual(slots.diagnostics, []);
+	has(`import { registerClass, SharedObject } from "../as3/builtins.ts";`, slots);
+	has(`backupFile:SharedObject = SharedObject.getLocal(slotName + "_backup", "/");`, slots);
+	const js = stripTypeScriptTypes(slots.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Slots } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	const { SharedObject } = await import("../../src/as3/builtins.ts");
+	assert.equal(Slots.exists("CoC_1"), false);
+	SharedObject.getLocal("CoC_1_backup", "/").data.exists = true;
+	Slots.restore("CoC_1");
+	assert.equal(Slots.exists("CoC_1"), true);
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);

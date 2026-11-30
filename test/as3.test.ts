@@ -242,6 +242,63 @@ test("Log writes nothing until a target is added, then traces what the target's 
 	assert.deepEqual(lines.slice(1), ["buffHost()", "Loaded external"]);
 });
 
+test("SharedObject keeps one object per name and path, stored as JSON in localStorage, and stores them all when the page is hidden", async (t) => {
+	const key = (name: string): string => JSON.stringify(["/", name]);
+	const stored = new Map([[key("CoC_1"), `{"exists":true,"flags":[null,5]}`], [key("CoC_2"), "{broken"]]);
+	let hide = (): void => {};
+	const document = {
+		visibilityState: "visible",
+		addEventListener(_type: string, listener: () => void): void {
+			hide = () => {
+				document.visibilityState = "hidden";
+				listener();
+			};
+		},
+	};
+	const full = key("CoC_3");
+	const localStorage = {
+		getItem: (k: string) => stored.get(k) ?? null,
+		setItem(k: string, v: string): void {
+			if (k === full) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+			stored.set(k, v);
+		},
+		removeItem: (k: string) => void stored.delete(k),
+	};
+	const nodeStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+	Object.defineProperty(globalThis, "localStorage", { value: localStorage, configurable: true });
+	Object.defineProperty(globalThis, "document", { value: document, configurable: true });
+	t.after(() => {
+		delete (globalThis as any).document;
+		if (nodeStorage) Object.defineProperty(globalThis, "localStorage", nodeStorage);
+	});
+	// A fresh copy of the module, so it sees the page's document when it loads.
+	const { SharedObject } = (await import(new URL("../src/as3/builtins.ts?page", import.meta.url).href)) as typeof import("../src/as3/builtins.ts");
+
+	const slot = SharedObject.getLocal("CoC_1", "/");
+	assert.deepEqual(slot.data, { exists: true, flags: [null, 5] });
+	assert.equal(SharedObject.getLocal("CoC_1", "/"), slot, "the same object for the rest of the session");
+	assert.notEqual(SharedObject.getLocal("CoC_1"), slot, "another path is another object");
+	slot.data.notes = "camp";
+	assert.equal(slot.flush(), "flushed");
+	assert.equal(stored.get(key("CoC_1")), `{"exists":true,"flags":[null,5],"notes":"camp"}`);
+	slot.clear();
+	assert.deepEqual(slot.data, {});
+	assert.equal(stored.has(key("CoC_1")), false, "clear deletes the stored copy");
+
+	const tooBig = SharedObject.getLocal("CoC_3", "/");
+	tooBig.data.exists = true;
+	assert.throws(() => tooBig.flush(), { name: "QuotaExceededError" }, "a save that didn't fit isn't reported as saved");
+	// savePermObject sets CoC_Main without flushing it. Flash stores it when the game closes.
+	SharedObject.getLocal("CoC_Main", "/").data.achievements = [1];
+	assert.equal(stored.has(key("CoC_Main")), false);
+	assert.throws(() => SharedObject.getLocal("CoC_2", "/"), SyntaxError);
+	const errors = t.mock.method(console, "error", () => {});
+	hide();
+	assert.equal(stored.get(key("CoC_Main")), `{"achievements":[1]}`, "stored even after CoC_3 didn't fit");
+	assert.equal(errors.mock.callCount(), 1);
+	assert.equal(stored.get(key("CoC_2")), "{broken", "a stored copy that doesn't parse is never written over");
+});
+
 test("eachValue visits what AS3 for each visits", () => {
 	assert.deepEqual([...eachValue([1, 2])], [1, 2]);
 	assert.deepEqual([...eachValue({ a: 1, b: 2 })], [1, 2]);
