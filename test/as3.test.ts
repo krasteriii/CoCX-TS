@@ -1,7 +1,7 @@
 // AS3 behaviours that JavaScript doesn't have, and the helpers that restore them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asType, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, implementInterfaces, isType, registerClass } from "../src/as3/builtins.ts";
+import { asType, CONFIG, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, NumberFormatter, registerClass } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
 import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
@@ -178,6 +178,42 @@ test("describeType lists a class's statics and an instance's members, without ru
 		['a<"b: int', "kind: Class", "next: classes.Scenes::Scene"]);
 	assert.equal(ran, 0, "no getter ran, and the lazy static still waits for its first use");
 	assert.equal(describeType(null).children().length(), 0);
+});
+
+test("IllegalOperationError is an Error that is and catch can tell apart", () => {
+	const e = new IllegalOperationError("This class cannot be instantiated.");
+	assert.ok(isType(e, IllegalOperationError) && isType(e, Error));
+	assert.ok(!isType(new Error("x"), IllegalOperationError));
+	assert.equal(String(e), "IllegalOperationError: This class cannot be instantiated.");
+});
+
+test("NumberFormatter formats as Flex's does with its en_US defaults", () => {
+	const nf = new NumberFormatter();
+	const cases: [number, string][] = [
+		[0, "0"], [-0, "0"], [5, "5"], [100, "100"], [1000, "1,000"], [1234567, "1,234,567"], [-1234567, "-1,234,567"],
+		[1234.5678, "1,234.5678"], [0.5, ".5"], [-0.5, "-.5"], [1e21, "1,000,000,000,000,000,000,000"],
+		[1.5e22, "15,000,000,000,000,000,000,000"], [1.5e-7, ".00000015"], [NaN, ""],
+	];
+	for (const [value, text] of cases) assert.equal(nf.format(value), text, String(value));
+});
+
+test("Log writes WARN and up to the console, and DEBUG and INFO too in debug builds, as upstream's trace target did", (t) => {
+	const lines: string[] = [];
+	for (const method of ["debug", "info", "warn"] as const) t.mock.method(console, method, (text: string) => lines.push(`${method}: ${text}`));
+	const logger = Log.getLogger("classes.StatusEffects.TemporaryBuff");
+	assert.equal(logger.category, "classes.StatusEffects.TemporaryBuff");
+	logger.debug("buffHost()");
+	logger.info("Loaded external");
+	logger.warn("Not found external");
+	assert.deepEqual(lines, ["warn: [WARN] classes.StatusEffects.TemporaryBuff Not found external"]);
+	CONFIG.debug = true;
+	try {
+		logger.debug("buffHost()");
+		logger.info("Loaded external");
+	} finally {
+		CONFIG.debug = false;
+	}
+	assert.deepEqual(lines.slice(1), ["debug: [DEBUG] classes.StatusEffects.TemporaryBuff buffHost()", "info: [INFO] classes.StatusEffects.TemporaryBuff Loaded external"]);
 });
 
 test("eachValue visits what AS3 for each visits", () => {
