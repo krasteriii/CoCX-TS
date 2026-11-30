@@ -28,7 +28,7 @@ function decode(s: string): string {
 	});
 }
 
-function escape(s: string, attribute: boolean): string {
+export function escape(s: string, attribute: boolean): string {
 	s = s.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
 	return attribute ? s.replaceAll("\"", "&quot;") : s.replaceAll(">", "&gt;");
 }

@@ -601,6 +601,50 @@ test("E4X becomes calls to the XML runtime, with AS3's conversions on storing", 
 	assert.equal(Model.only(xml.elements()).localName(), "b");
 });
 
+test("describeType becomes the runtime helper, also where it's named with its package", async () => {
+	// The shapes of upstream's Enum.initEnum, which CockTypesEnum runs while loading, and Utils.keys(o, true).
+	const sources: [string, string][] = [["classes/Color.as", `package classes {
+	import flash.utils.describeType;
+
+	public class Color {
+		public static const RED:Color = new Color();
+		public static const BLUE:Color = new Color();
+		public var name:String;
+
+		protected static function initEnum(i_type:Class):void {
+			var type:XML = flash.utils.describeType(i_type);
+			for each (var constant:XML in type.constant) {
+				var c:Color = i_type[constant.@name];
+				c.name = constant.@name;
+			}
+		}
+
+		public static function keys(o:Object):Array {
+			var r:Array = [];
+			var desc:XML = describeType(o);
+			for each (var node:XML in desc.*) {
+				var tag:String = node.name();
+				if (tag === "variable" || tag === "constant" || tag === "method") r.push(node.@name.toString());
+			}
+			return r;
+		}
+
+		{initEnum(Color);}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const color = convertFile(corpus, corpus.files.get("classes/Color.as")!);
+	assert.deepEqual(color.diagnostics, []);
+	has("var type:XML = describeType(i_type);", color);
+	has(`import { describeType, eachValue, registerClass } from "../as3/builtins.ts";`, color);
+	const js = stripTypeScriptTypes(color.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Color } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	assert.equal(Color.RED.name, "RED", "named while the class loads, as Enum names its constants");
+	assert.equal(Color.BLUE.name, "BLUE");
+	assert.deepEqual(Color.keys(Color).sort(), ["BLUE", "RED", "initEnum", "keys"]);
+	assert.deepEqual(Color.keys(Color.RED), ["name"]);
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);

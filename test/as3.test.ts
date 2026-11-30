@@ -1,13 +1,13 @@
 // AS3 behaviours that JavaScript doesn't have, and the helpers that restore them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asType, defineInterface, eachValue, getDefinitionByName, getQualifiedClassName, implementInterfaces, isType, registerClass } from "../src/as3/builtins.ts";
+import { asType, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, implementInterfaces, isType, registerClass } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
 import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
 import { rand, random, seedRandom } from "../src/as3/random.ts";
 import { XML, type XMLList } from "../src/as3/xml.ts";
-import { BaseContent } from "../src/classes/BaseContent.ts";
+import { BaseContent, bindAllMethods } from "../src/classes/BaseContent.ts";
 
 test("int() truncates like assigning to an AS3 :int", () => {
 	assert.equal(int(7 / 2), 3);
@@ -140,6 +140,44 @@ test("getDefinitionByName finds a registered class by either form of its name, a
 	assert.equal(getDefinitionByName("classes.Scenes.NPCs.CelessScene"), CelessScene);
 	assert.equal(getDefinitionByName("flash.utils.Dictionary"), Map);
 	assert.throws(() => getDefinitionByName("classes.Scenes.NPCs::Nobody"), ReferenceError);
+});
+
+test("describeType lists a class's statics and an instance's members, without running getters", () => {
+	const tags = (xml: XML): string[] => [...xml.children()].map((n) => `${n.name()} ${n.attribute("name")}`).sort();
+	let ran = 0;
+	class Scene {
+		static { registerClass(Scene, "classes.Scenes::Scene"); }
+		static readonly HUMAN = new Scene();
+		static readonly LAZY = lazy(() => ++ran);
+		static parse(): void {}
+		static get count(): number { return ++ran; }
+		static { initOnFirstUse(Scene); }
+		next: Scene | null = null;
+		kind: unknown = Scene;
+		['a<"b'] = 1;
+		enter(): void {}
+		get hp(): number { return ++ran; }
+		set hp(_v: number) {}
+	}
+	class Bazaar extends Scene {
+		override enter(): void {}
+		leave(): void {}
+	}
+	const cls = describeType(Scene);
+	assert.equal(cls.attribute("name").toString(), "classes.Scenes::Scene");
+	assert.deepEqual(tags(cls), ["accessor count", "constant HUMAN", "constant LAZY", "method parse"]);
+	assert.equal(cls.child("constant").get(0)?.attribute("type").toString(), "classes.Scenes::Scene", "a field's type is its value's class");
+	const bazaar = new Bazaar();
+	bazaar.next = new Scene();
+	bindAllMethods(bazaar);
+	const inst = describeType(bazaar);
+	assert.deepEqual(tags(inst), ["accessor hp", 'variable a<"b', "method enter", "method leave", "variable kind", "variable next"].sort(),
+		"inherited members once each, and methods copied onto the instance stay methods");
+	assert.equal(inst.child("accessor").get(0)?.attribute("access").toString(), "readwrite");
+	assert.deepEqual([...inst.child("variable")].map((v) => `${v.attribute("name")}: ${v.attribute("type")}`).sort(),
+		['a<"b: int', "kind: Class", "next: classes.Scenes::Scene"]);
+	assert.equal(ran, 0, "no getter ran, and the lazy static still waits for its first use");
+	assert.equal(describeType(null).children().length(), 0);
 });
 
 test("eachValue visits what AS3 for each visits", () => {

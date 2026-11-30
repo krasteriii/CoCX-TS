@@ -28,14 +28,14 @@ const BUILTINS = "as3/builtins.ts";
 const HELPERS = new Map([
 	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
 	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", BUILTINS],
-	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS],
+	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS], ["describeType", BUILTINS],
 	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
 export const LOAD_ORDER_MODULE = "all.ts";
 /** AS3 names the converter maps to a helper of the same name. */
-const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "XML", "XMLList"]);
+const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "describeType", "XML", "XMLList"]);
 
 /**
  * The E4X methods of XML and XMLList (src/as3/xml.ts), by the type they return.
@@ -962,6 +962,12 @@ class Emitter {
 				this.newExpr(e, ctx);
 				return;
 			case "Member":
+				// A helper named with its package, as Enum names `flash.utils.describeType`.
+				if (e.op === "." && AS3_GLOBAL_HELPERS.has(e.property.name) && e.object.kind === "Member" && e.object.property.name === "utils"
+					&& e.object.object.kind === "Ident" && e.object.object.name === "flash" && !this.lookup(ctx, "flash")) {
+					this.edits.replace(e.start, e.end, this.useHelper(e.property.name));
+					return;
+				}
 				this.operand(e.object, ctx);
 				if (e.op !== "." || e.property.name === "*" || this.isXml(e.object, ctx)) this.e4xMember(e);
 				// AS3 reads `d.name` as the entry "name", as it does `d["name"]`. Writes and calls are handled before this.
