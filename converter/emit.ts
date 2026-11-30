@@ -340,7 +340,17 @@ class Emitter {
 				this.removeLine(d);
 				return;
 			case "ConfigMembers":
-				this.diag(d.start, `Conditional compilation block CONFIG::${d.name} is not converted yet`);
+				// Imports are regenerated from the names used, so a block of only imports just goes.
+				if (d.members.every((m) => m.kind === "Import")) {
+					this.removeLine(d);
+					return;
+				}
+				this.edits.replace(d.start, d.bodyStart + 1, `/* CONFIG::${d.name} { */`);
+				for (const m of d.members) {
+					this.configured(m, d.name);
+					this.definition(m, cls, inPackage);
+				}
+				this.edits.replace(d.bodyEnd, d.end, "/* } */");
 				return;
 			case "Namespace":
 				this.diag(d.start, "Namespace declarations are not converted yet");
@@ -368,15 +378,28 @@ class Emitter {
 		return { cls, isStatic, scope: null, returnType: null, bodyStart: 0, methodStart: 0, alias: null };
 	}
 
-	private attributes(d: A.Attributes): void {
+	private attributes(d: A.ClassDecl | A.MethodDef | A.FieldDef): void {
 		for (const m of d.metadata) {
 			const text = this.src.slice(m.start, m.end);
 			if (text.startsWith("[Embed")) this.diag(m.start, "[Embed] assets are not converted yet");
 			this.edits.replace(m.start, m.end, `/* ${text.replaceAll("*/", "* /")} */`);
 		}
 		if (d.config) {
-			this.diag(d.config.start, `Conditional compilation CONFIG::${d.config.name} is not converted yet`);
+			this.configured(d, d.config.name);
 			this.edits.replace(d.config.start, d.config.end, `/* CONFIG::${d.config.name} */`);
+		}
+	}
+
+	/**
+	 * AS3 compiles a definition under `CONFIG::flag` only when the flag is
+	 * set. Here it always exists, as the corpus already assumes, and the
+	 * statement-level `if (CONFIG.flag)` blocks that use it decide whether it
+	 * runs. That holds only while declaring it runs nothing.
+	 */
+	private configured(d: A.Definition, flag: string): void {
+		// shortcut: two definitions of one name under different flags would both be kept; upstream has none.
+		if (d.kind === "StaticInit" || (d.kind === "Field" && d.decl.decls.some((v) => v.init))) {
+			this.diag(d.start, `Code that runs only under CONFIG::${flag} is not converted yet`);
 		}
 	}
 
@@ -690,8 +713,8 @@ class Emitter {
 				return;
 			case "Try":
 				this.statement(s.block, ctx, inLoop);
-				if (s.handlers.length > 1) this.diag(s.handlers[1].start, "Multiple catch clauses are not converted yet");
-				for (const h of s.handlers) {
+				if (s.handlers.length > 1) this.catches(s.handlers, ctx, inLoop);
+				else for (const h of s.handlers) {
 					this.binding(h.param);
 					// TypeScript only allows `any` or `unknown` on a catch variable.
 					if (h.type) this.edits.replace(h.param.end, h.type.end, "");
@@ -724,6 +747,35 @@ class Emitter {
 			case "Empty":
 				return;
 		}
+	}
+
+	/**
+	 * AS3 runs the first catch clause whose type matches and rethrows when
+	 * none does. JavaScript allows one, so `catch (a:RangeError) {A}
+	 * catch (b:Error) {B}` becomes `catch (a) { if (isType(a, RangeError)) {A}
+	 * else if (isType(a, Error)) { let b = a; B} else throw a; }`.
+	 */
+	private catches(handlers: A.Catch[], ctx: Ctx, inLoop: boolean): void {
+		const caught = localName(handlers[0].param.name);
+		handlers.forEach((h, i) => {
+			const test = h.type && h.type.name !== "*" ? `${this.useHelper("isType")}(${caught}, ${this.typeValue(h.type)})` : "true";
+			this.edits.replace(h.start, h.body.start, `${i ? "else " : `catch (${caught}) { `}if (${test}) `);
+			const name = localName(h.param.name);
+			if (name !== caught) this.edits.insert(h.body.start + 1, ` let ${name} = ${caught};`);
+			this.statement(h.body, ctx, inLoop);
+		});
+		this.edits.insert(handlers[handlers.length - 1].end, ` else throw ${caught}; }`);
+	}
+
+	/** A type as a runtime value, as `is` needs it. */
+	private typeValue(t: A.TypeRef): string {
+		const def = this.corpus.resolve(t.name, this.file);
+		if (def) {
+			this.useDef(def, "value");
+			return def.name;
+		}
+		if (!JS_GLOBALS.has(t.name)) this.diag(t.start, `Unknown name "${t.name}"`);
+		return t.name;
 	}
 
 	private localVar(v: A.VarStmt, ctx: Ctx, inLoop: boolean): void {
