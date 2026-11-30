@@ -203,39 +203,6 @@ test("interfaces get a runtime value and implementing classes register theirs, s
 	}
 });
 
-test("definitions under CONFIG:: are always defined, and the code that uses them checks the flag at runtime", () => {
-	const sources: [string, string][] = [["classes/Saver.as", `package classes {
-	CONFIG::AIR
-	{
-		import flash.filesystem.File;
-	}
-
-	public class Saver {
-		CONFIG::AIR {
-		public var slot:int;
-		public var ready:Boolean = open();
-		}
-
-		CONFIG::AIR
-		public function open():Boolean { return true; }
-
-		public function save():void {
-			CONFIG::AIR { open(); }
-		}
-	}
-}`]];
-	const corpus = new Corpus(sources);
-	const saver = convertFile(corpus, corpus.files.get("classes/Saver.as")!);
-	has("/* CONFIG::AIR\n\t{ */\n\t/* } */", saver);
-	has("/* CONFIG::AIR { */\n\t\tslot:int = 0;", saver);
-	has("ready:boolean = this.open();\n\t\t/* } */", saver);
-	has("/* CONFIG::AIR */\n\t\topen():boolean", saver);
-	has("if (CONFIG.AIR) { this.open(); }", saver);
-	// AS3 wouldn't build the field with the flag off; here its initializer runs anyway.
-	assert.deepEqual(saver.diagnostics.map((d) => `${d.line}: ${d.message}`), ["10: Runs even when CONFIG::AIR is off"]);
-	assert.doesNotThrow(() => stripTypeScriptTypes(saver.code));
-});
-
 test("closures keep the instance: function expressions become arrows, nested functions use self", () => {
 	has(`this.later(():void => { this.say("x"); });`);
 	has("helpers():void { const self = this;");
@@ -249,6 +216,94 @@ test("smaller AS3 differences", () => {
 	has("var a:int[] = new Array(3).fill(0);");
 	has("var b:string[] = [];");
 	has("catch (e) { trace(e); }");
+});
+
+test("definitions under CONFIG:: always exist, and the statements that use them check the flag at runtime", () => {
+	// The shape of upstream's Saves.as: imports, a field and a method that only the AIR build compiles.
+	const sources: [string, string][] = [["classes/Store.as", `package classes {
+	CONFIG::AIR
+	{
+		import flash.filesystem.File;
+	}
+
+	public class Store {
+		CONFIG::AIR {
+		public var airFile:File;
+		}
+		CONFIG::debug public function dump():void { trace(slots); }
+		public var slots:int;
+
+		public function load():void {
+			CONFIG::AIR
+			{
+				loadAIR();
+			}
+		}
+
+		CONFIG::AIR
+		{
+		public function loadAIR():void { airFile.load(); }
+		}
+	}
+}`], ["classes/Odd.as", `package classes {
+	public class Odd {
+		CONFIG::debug { public var checks:int = 3; }
+		CONFIG::AIR public static var dir:String = "saves";
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const [store, odd] = sources.map(([path]) => convertFile(corpus, corpus.files.get(path)!));
+	assert.ok(!store.code.includes("import flash") && !store.code.includes("CONFIG::AIR\n"), store.code);
+	has("/* CONFIG::AIR { */\n\t\tairFile:any = null;\n\t\t/* } */", store);
+	has("/* CONFIG::debug */ dump():void { trace(this.slots); }", store);
+	has("if (CONFIG.AIR)", store);
+	has("this.loadAIR();", store);
+	has("loadAIR():void { this.airFile.load(); }", store);
+	assert.doesNotThrow(() => stripTypeScriptTypes(store.code));
+	assert.deepEqual(store.diagnostics.map((d) => d.message), ['Unknown type "File"']);
+	// AS3 would never run these initializers with the flag off; kept unconditionally, they would.
+	assert.deepEqual(odd.diagnostics.map((d) => [d.line, d.message]), [
+		[3, "Code that runs only under CONFIG::debug is not converted yet"],
+		[4, "Code that runs only under CONFIG::AIR is not converted yet"],
+	]);
+});
+
+test("several catch clauses become one that runs the first matching clause and rethrows when none matches", async () => {
+	// The shape of Saves.onDataLoaded in upstream.
+	const sources: [string, string][] = [["classes/Loader.as", `package classes {
+	public class Loader {
+		public static var finished:int;
+
+		public static function load(thrown:*):String {
+			try {
+				throw thrown;
+			}
+			catch (rangeError:RangeError)
+			{
+				return "range: " + rangeError.message;
+			}
+			catch (error:Error)
+			{
+				return "error: " + error.message;
+			}
+			finally { finished++; }
+			return "none";
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const loader = convertFile(corpus, corpus.files.get("classes/Loader.as")!);
+	assert.deepEqual(loader.diagnostics, []);
+	has("catch (rangeError) { if (isType(rangeError, RangeError)) {", loader);
+	has("else if (isType(rangeError, Error)) { let error = rangeError;", loader);
+	has("} else throw rangeError; }\n\t\t\tfinally { Loader.finished++; }", loader);
+	// Run it, with the runtime helpers imported from src/as3.
+	const js = stripTypeScriptTypes(loader.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Loader } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	assert.equal(Loader.load(new RangeError("short")), "range: short");
+	assert.equal(Loader.load(new Error("bad")), "error: bad");
+	assert.throws(() => Loader.load("not an Error"), (e) => e === "not an Error");
+	assert.equal(Loader.finished, 3);
 });
 
 test("names it can't resolve are reported with their position", () => {

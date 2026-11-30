@@ -152,7 +152,15 @@ export interface NamespaceDef extends Span, Attributes { kind: "Namespace"; name
 /** Statements written directly in a class body run once, when the class loads. */
 export interface StaticInit extends Span { kind: "StaticInit"; stmt: Stmt }
 /** `CONFIG::debug { ... }` wrapping definitions rather than statements. */
-export interface ConfigMembers extends Span { kind: "ConfigMembers"; ns: string; name: string; members: Definition[]; bodyStart: number }
+export interface ConfigMembers extends Span {
+	kind: "ConfigMembers";
+	ns: string;
+	name: string;
+	members: Definition[];
+	/** Positions of the block's `{` and `}`. */
+	bodyStart: number;
+	bodyEnd: number;
+}
 
 /** Package-level, file-level and class-level items. */
 export type Definition = ClassDecl | MethodDef | FieldDef | NamespaceDef | StaticInit | ConfigMembers | Import | UseNamespace;
