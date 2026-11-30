@@ -219,6 +219,10 @@ test("ControlBindings, whose quick-load hotkeys read the save slots, converts wi
 	assert.deepEqual(convertFile(corpus(), corpus().files.get("classes/ControlBindings.as")!).diagnostics, []);
 });
 
+test("IncludeStmt, which loads the story files a story includes, converts with nothing left by hand", { skip }, () => {
+	assert.deepEqual(convertFile(corpus(), corpus().files.get("coc/xxc/stmts/IncludeStmt.as")!).diagnostics, []);
+});
+
 test("no file the game builds reports navigateToURL or URLRequest", { skip }, () => {
 	const left: string[] = [];
 	for (const file of corpus().reachableFrom(ENTRY_POINT)) {

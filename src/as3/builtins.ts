@@ -126,6 +126,11 @@ export class IllegalOperationError extends Error {
 	override name = "IllegalOperationError";
 }
 
+/** AS3's top-level ArgumentError, which JavaScript lacks. MainView throws it, and Block catches the one Flash's display list throws. */
+export class ArgumentError extends Error {
+	override name = "ArgumentError";
+}
+
 /**
  * mx.formatters.NumberFormatter with Flex's en_US defaults, for Utils.formatNumber:
  * every digit kept, unrounded, with "," between thousands. As in Flex, a value
