@@ -1,2 +1,4 @@
 # Golden transcripts are compared byte for byte with output that uses "\n", so keep LF even where core.autocrlf is on.
 test/golden/* text eol=lf
+# Save files are binary AMF3; line-ending conversion would corrupt them.
+*.coc binary

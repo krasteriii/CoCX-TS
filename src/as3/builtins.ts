@@ -228,6 +228,7 @@ export class ByteArray {
 		// Each call has its own reference tables, as in Flash.
 		const strings = new Map<string, number>();
 		const objects = new Map<object, number>();
+		let wroteTraits = false;
 		// AMF3's variable-length 29-bit unsigned integer: 7 bits a byte with the high bit set when more follow, 8 in a 4th.
 		const u29 = (n: number) => {
 			if (n >= 0x200000) {
@@ -278,8 +279,9 @@ export class ByteArray {
 			objects.set(value, objects.size);
 			const keys = Object.keys(value);
 			if (!isArray) {
-				u29(0x0b); // Its traits: no class name, no sealed members, dynamic.
-				string("");
+				// Its traits: no class name, no sealed members, dynamic. Later objects refer to them, as Flash's do.
+				if (wroteTraits) u29(0x01);
+				else u29(0x0b), string(""), wroteTraits = true;
 				return properties(value, keys);
 			}
 			// The dense part runs up to the first hole. Object.keys lists indices first, in order, so they're its first keys.

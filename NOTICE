@@ -22,3 +22,9 @@ This repository holds two kinds of material, under different terms.
    A file that ports, converts or closely follows an upstream file belongs to
    this category even if it was rewritten by hand. If unsure, treat a file as
    category 2.
+
+3. Test save files
+
+   test/saves/ holds save files that players of the Flash game wrote and
+   shared, used to check that saves are read as Flash wrote them. They are
+   NOT covered by LICENSE, and their game data falls under category 2.
