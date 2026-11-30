@@ -17,7 +17,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { ENTRY_POINT, loadUpstream } from "./corpus.ts";
-import { convertFile, type Converted } from "./emit.ts";
+import { convertFile, LOAD_ORDER_MODULE, loadOrderModule, type Converted } from "./emit.ts";
 
 function parseCommand(upstream: string): number {
 	const started = performance.now();
@@ -47,6 +47,12 @@ function convertCommand(upstream: string, args: string[]): number {
 		const reachable = corpus.reachableFrom(ENTRY_POINT);
 		console.log(`${reachable.size} of ${files.length} parsed files are reachable from ${ENTRY_POINT}; the other ${files.length - reachable.size} are unused (--all includes them)`);
 		files = files.filter((f) => reachable.has(f));
+	}
+	if (!only.length) {
+		// Converted files import every game class through this module, which sets the load order.
+		mkdirSync(out, { recursive: true });
+		writeFileSync(join(out, LOAD_ORDER_MODULE), loadOrderModule(corpus, files));
+		console.log(`Wrote ${join(out, LOAD_ORDER_MODULE)}, listing ${files.length} files in load order`);
 	}
 	const results: Converted[] = [];
 	const invalid: string[] = [];

@@ -6,7 +6,7 @@
  */
 import { posix } from "node:path";
 import type * as A from "./ast.ts";
-import type { ClassInfo, Corpus, Def, MemberInfo, SourceFile } from "./corpus.ts";
+import { isConstantInit, type ClassInfo, type Corpus, type Def, type MemberInfo, type SourceFile } from "./corpus.ts";
 import { lineCol } from "./lexer.ts";
 
 export interface Diagnostic {
@@ -27,8 +27,11 @@ const COERCE = "as3/coerce.ts";
 const BUILTINS = "as3/builtins.ts";
 const HELPERS = new Map([
 	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
-	["trace", BUILTINS], ["CONFIG", BUILTINS],
+	["trace", BUILTINS], ["CONFIG", BUILTINS], ["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"],
 ]);
+
+/** The generated module every converted file imports game definitions from; its order is the load order. */
+export const LOAD_ORDER_MODULE = "all.ts";
 /** AS3 names the converter maps to a helper of the same name. */
 const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace"]);
 
@@ -183,8 +186,8 @@ class Emitter {
 	private readonly src: string;
 	private readonly edits = new Edits();
 	private readonly diagnostics: Diagnostic[] = [];
-	/** Module path under src/ → imported names, each a value or type-only import. */
-	private readonly imports = new Map<string, Map<string, "value" | "type">>();
+	/** Module path under src/ → local name → the name the module exports it as, and whether it's a value or type-only import. */
+	private readonly imports = new Map<string, Map<string, { exported: string; mode: "value" | "type" }>>();
 	private readonly outPath: string;
 	private readonly aliases = new Map<number, SelfAlias>();
 
@@ -231,15 +234,17 @@ class Emitter {
 		this.diagnostics.push({ line, col, message });
 	}
 
-	private useModule(module: string, name: string, mode: "value" | "type"): void {
-		const names = this.imports.get(module) ?? new Map<string, "value" | "type">();
-		if (names.get(name) !== "value") names.set(name, mode);
+	private useModule(module: string, name: string, mode: "value" | "type", exported = name): void {
+		const names = this.imports.get(module) ?? new Map<string, { exported: string; mode: "value" | "type" }>();
+		if (names.get(name)?.mode !== "value") names.set(name, { exported, mode });
 		this.imports.set(module, names);
 	}
 
+	/** Game definitions are imported from all.ts, never from their own file; see loadOrderModule. */
 	private useDef(def: Def, mode: "value" | "type"): void {
 		if (def.file === this.file) return;
-		this.useModule(def.file.path.replace(/\.as$/, ".ts"), def.name, mode);
+		// An interface has no runtime value to import; a value use of one is reported where it happens.
+		this.useModule(LOAD_ORDER_MODULE, def.name, isInterface(def) ? "type" : mode, this.corpus.exportName(def));
 	}
 
 	private useHelper(name: string, mode: "value" | "type" = "value"): string {
@@ -254,8 +259,8 @@ class Emitter {
 			const names = [...this.imports.get(module)!].sort(([a], [b]) => a.localeCompare(b));
 			let rel = posix.relative(fromDir, module);
 			if (!rel.startsWith(".")) rel = "./" + rel;
-			const allTypes = names.every(([, mode]) => mode === "type");
-			const list = names.map(([name, mode]) => (mode === "type" && !allTypes ? `type ${name}` : name)).join(", ");
+			const allTypes = names.every(([, { mode }]) => mode === "type");
+			const list = names.map(([name, { exported, mode }]) => `${mode === "type" && !allTypes ? "type " : ""}${exported === name ? name : `${exported} as ${name}`}`).join(", ");
 			lines.push(`import ${allTypes ? "type " : ""}{ ${list} } from "${rel}";`);
 		}
 		return lines.length ? lines.join("\n") + "\n" : "";
@@ -352,6 +357,7 @@ class Emitter {
 				else this.packageVar(d, inPackage);
 				return;
 			case "StaticInit":
+				if (cls && this.corpus.initializesOnFirstUse(cls)) this.diag(d.start, "Static statements in a class that initializes on first use are not converted yet");
 				this.statement(d.stmt, this.ctx(cls, true), false);
 				// Statements in an AS3 class body run once when the class loads: a TypeScript static block.
 				if (cls) this.edits.replace(d.start, d.end, `static { ${this.edits.take(this.src, d.start, d.end)} }`);
@@ -410,6 +416,20 @@ class Emitter {
 			if (c.interface && m.kind === "Method") this.interfaceMethod(m);
 			else this.definition(m, info, true);
 		}
+		if (info && !c.interface && this.corpus.initializesOnFirstUse(info)) this.firstUseBlock(c, info);
+	}
+
+	/** `static { initOnFirstUse(X); }` as the class body's last line; see src/as3/statics.ts. */
+	private firstUseBlock(c: A.ClassDecl, info: ClassInfo): void {
+		const src = this.src;
+		const text = `static { ${this.useHelper("initOnFirstUse")}(${info.name}); }`;
+		const lineStart = src.lastIndexOf("\n", c.bodyEnd - 1) + 1;
+		const firstMember = c.members[0];
+		const memberLine = firstMember ? src.lastIndexOf("\n", firstMember.start - 1) + 1 : lineStart;
+		const indent = /^[ \t]*/.exec(src.slice(memberLine))![0];
+		const eol = src.includes("\r\n") ? "\r\n" : "\n";
+		if (/^\s*$/.test(src.slice(lineStart, c.bodyEnd))) this.edits.insert(lineStart, indent + text + eol);
+		else this.edits.insert(c.bodyEnd, ` ${text} `);
 	}
 
 	private interfaceMethod(m: A.MethodDef): void {
@@ -472,10 +492,15 @@ class Emitter {
 		const start = f.modifiers[0]?.start ?? f.decl.keyword.start;
 		this.edits.replace(start, this.skipSpace(f.decl.keyword.end), mods ? mods + " " : "");
 		const ctx = this.ctx(cls, isStatic);
+		const onFirstUse = isStatic && this.corpus.initializesOnFirstUse(cls);
 		f.decl.decls.forEach((d, i) => {
 			// `var a:int, b:int;` becomes two TypeScript fields.
 			if (i > 0) this.edits.replace(f.decl.decls[i - 1].end, d.start, `; ${mods ? mods + " " : ""}`);
 			this.declarator(d, ctx);
+			if (onFirstUse && d.init && !isConstantInit(d.init)) {
+				const init = this.edits.take(this.src, d.init.start, d.init.end);
+				this.edits.replace(d.init.start, d.init.end, `${this.useHelper("lazy")}(() => (${init}))`);
+			}
 		});
 	}
 
@@ -1075,4 +1100,42 @@ function isSideEffectFree(e: A.Expr): boolean {
 
 function isAtomic(e: A.Expr): boolean {
 	return ["Ident", "Literal", "This", "Paren", "Call", "Member", "Index", "Array", "Object"].includes(e.kind);
+}
+
+/**
+ * The text of all.ts, which re-exports every game definition in `files` in
+ * load order. Every converted module imports game definitions from it, never
+ * from their own files. With imports pointing straight at each other, the
+ * cycles in upstream's imports (BaseContent → SceneLib → Camp → BaseContent)
+ * let a subclass load before its base class and fail with "Cannot access
+ * 'BaseContent' before initialization". Through this one module, the first
+ * import of it loads everything in the order listed here.
+ */
+export function loadOrderModule(corpus: Corpus, files: Iterable<SourceFile>): string {
+	const lines = [
+		"// Generated by the AS3 converter (converter/emit.ts, loadOrderModule). Don't edit by hand.",
+		"//",
+		"// Every converted module imports game classes from here, so this list is the order",
+		"// they load in: each file comes after its base class and after whatever its static",
+		"// initializers use while loading (Corpus.loadOrder in converter/corpus.ts).",
+		"// The program's entry point must import this module before any other game module.",
+	];
+	const defsByFile = new Map<SourceFile, Def[]>();
+	for (const d of corpus.defs.values()) defsByFile.set(d.file, [...(defsByFile.get(d.file) ?? []), d]);
+	for (const file of corpus.loadOrder(files)) {
+		const path = "./" + file.path.replace(/\.as$/, ".ts");
+		const defs = defsByFile.get(file) ?? [];
+		const list = (ds: Def[]): string => ds.map((d) => (corpus.exportName(d) === d.name ? d.name : `${d.name} as ${corpus.exportName(d)}`)).join(", ");
+		// Interfaces have no runtime value, so they're re-exported as types, which erase completely.
+		const values = defs.filter((d) => !isInterface(d));
+		const types = defs.filter(isInterface);
+		if (values.length) lines.push(`export { ${list(values)} } from "${path}";`);
+		if (types.length) lines.push(`export type { ${list(types)} } from "${path}";`);
+		if (!defs.length) lines.push(`import "${path}";`);
+	}
+	return lines.join("\n") + "\n";
+}
+
+function isInterface(def: Def): boolean {
+	return def.kind === "class" && def.decl.interface;
 }

@@ -111,9 +111,8 @@ test("the output is valid TypeScript with only erasable syntax", () => {
 test("imports are generated from the names the file uses, values and types apart", () => {
 	has(`import { asType, eachValue, isType, trace } from "../../as3/builtins.ts";`);
 	has(`import { int } from "../../as3/coerce.ts";`);
-	has(`import { BaseContent } from "../BaseContent.ts";`);
-	has(`import { Utils } from "../internals/Utils.ts";`);
-	has(`import { Thing } from "../Thing.ts";`);
+	// Game classes all come through all.ts, whose order is the load order (see loadorder.test.ts).
+	has(`import { BaseContent, Thing, Utils } from "../../all.ts";`);
 	assert.ok(!room.code.includes("import classes"), "AS3 imports are removed");
 	assert.ok(!room.code.includes("package"), "the package wrapper is removed");
 });

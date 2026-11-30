@@ -64,6 +64,31 @@ test("BaseContent.as converts, with an instance version of each static method an
 	assert.ok(!/get USEFATG_NORMAL/.test(converted.code), "static fields get no instance version");
 });
 
+test("the game has a load order: each file after its base class and what its static initializers use", { skip }, () => {
+	const reachable = corpus().reachableFrom(ENTRY_POINT);
+	const order = corpus().loadOrder(reachable);
+	assert.equal(order.length, reachable.size);
+	const position = new Map(order.map((f, i) => [f, i]));
+	for (const f of order) {
+		for (const dep of corpus().loadDependencies(f)) {
+			if (position.has(dep)) assert.ok(position.get(dep)! < position.get(f)!, `${dep.path} must load before ${f.path}`);
+		}
+	}
+	const at = (path: string): number => position.get(corpus().files.get(path)!)!;
+	assert.ok(at("classes/internals/Utils.as") < at("classes/BaseContent.as"));
+	assert.ok(at("classes/BaseContent.as") < at("classes/Scenes/Places/Bazaar.as"));
+	assert.ok(at("classes/PerkType.as") < at("classes/PerkLib.as"), "PerkLib registers its perks into PerkType while loading");
+});
+
+test("only SceneLib waits for first use, because one of its statics reads the running game", { skip }, () => {
+	const reachable = corpus().reachableFrom(ENTRY_POINT);
+	const waiting = [...corpus().defs.values()].filter((d) => d.kind === "class" && reachable.has(d.file) && corpus().initializesOnFirstUse(d));
+	assert.deepEqual(waiting.map((d) => d.fqn), ["classes.Scenes.SceneLib"], "new Inventory(CoC.instance.saves) needs the game");
+	const converted = convertFile(corpus(), corpus().files.get("classes/Scenes/SceneLib.as")!);
+	assert.ok(converted.code.includes("static camp:Camp = lazy(() => (new Camp(/*campInitialize*/)));"));
+	assert.ok(converted.code.includes("static { initOnFirstUse(SceneLib); }"));
+});
+
 // The six methods ported by hand in src/ must come out of the converter the
 // same, token for token (comments and spacing aside). The hand port is checked
 // by replaying a recorded playthrough, so matching it means the converted code
