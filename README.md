@@ -4,7 +4,7 @@ CoCX by Fenoxo, Ormael, aimozg, Amygdala, Cmacleod42, Enterprise2001, Fake-Name,
 **Status:** two parts so far.
 
 - **A hand port of one scene.** The Bizarre Bazaar entrance from upstream's `classes/classes/Scenes/Places/Bazaar.as` is ported by hand, along with the smallest engine needed to play it. It runs in a browser page and headlessly in tests. Camp, exploration, combat and the NPCs the Bazaar links to are placeholders that keep the method names the scene calls.
-- **The start of an AS3-to-TypeScript converter** that you can re-run on upstream's code (see [The converter](#the-converter)). It parses every upstream file the game builds. 91% of files convert with nothing left to fix by hand. On the six Bazaar methods ported by hand, its output matches the hand port token for token.
+- **The start of an AS3-to-TypeScript converter** that you can re-run on upstream's code (see [The converter](#the-converter)). The game is built from the 1,840 upstream files reachable from `CoC.as`. The converter parses all of them, and 94.6% convert with nothing left to fix by hand. On the six Bazaar methods ported by hand, its output matches the hand port token for token.
 
 ## Running it
 
@@ -23,7 +23,8 @@ The converter reads a checkout of [upstream CoCX](https://github.com/Ormael13/Co
 
 ```
 npm run convert -- parse <upstream>                        # parse every .as file, list failures
-npm run convert -- convert <upstream>                      # convert everything into build/converted/
+npm run convert -- convert <upstream>                      # convert the files the game builds into build/converted/
+npm run convert -- convert <upstream> --all                # every file, unused ones included
 npm run convert -- convert <upstream> classes/Scenes/Places/Bazaar.as   # one file, with its diagnostics
 ```
 
@@ -57,7 +58,7 @@ It edits each file's original text instead of re-printing it, so comments, strin
 | File | What it does |
 |---|---|
 | `converter/lexer.ts`, `parser.ts`, `ast.ts` | Read AS3 into a syntax tree that keeps every node's position. |
-| `converter/corpus.ts` | Index every class and its members across upstream, with AS3's name lookup rules. |
+| `converter/corpus.ts` | Index every class and its members across upstream, with AS3's name lookup rules, and find the files reachable from `CoC.as`. Like the Flex compiler, which builds only what its main class reaches, `convert` skips the rest. |
 | `converter/emit.ts` | Rewrite one file as TypeScript, and report what it can't convert yet. |
 | `converter/cli.ts` | The `npm run convert` commands. |
 
@@ -75,7 +76,6 @@ It edits each file's original text instead of re-printing it, so comments, strin
 **Not done yet:**
 - **Inherited statics:** these become `this.x`, which works because the hand-written base classes expose them as instance members. Converting `BaseContent.as` itself means turning those statics into instance members.
 - **Platform code:** anything using Flash APIs, `[Embed]` assets, E4X XML, or `CONFIG::` blocks around whole definitions is reported, not converted. That's the code being rewritten by hand.
-- **Unused files:** the converter doesn't skip files the game never builds yet, so those count against the 91%.
 - **Load order:** static initializers that construct objects still need explicit startup code. Otherwise ES module cycles throw "Cannot access X before initialization". See `SceneLib.ts`.
 - **Click events:** scene callbacks must never receive the click event. For example, `ExplorationEngine.done(timePassedMinutes)` would take it as its argument.
 
