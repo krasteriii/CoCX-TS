@@ -48,7 +48,7 @@ $env:COCX_UPSTREAM = "C:\path\to\CoCX"; npm test
 | `src/as3/` | Helpers that restore AS3 behaviour: `int`/`uint` coercion, the `DefaultDict` flags table, a seedable `rand`, the `is`, `as`, `for each`, `trace` and `CONFIG::` replacements that converted code calls, runtime interfaces for `is` and `as`, and `lazy`/`initOnFirstUse` for statics that keep AS3's first-use timing. |
 | `src/boot.ts` | Builds the scene singletons in a fixed order at startup. |
 | `src/ui/` | The HTML view that replaces `coc/view` and the bit101 components. |
-| `test/` | Headless playthroughs, plus `golden/bazaar-entrance.txt`, a recorded run with seed 7. |
+| `test/` | Headless playthroughs, a check that clicks never pass the event to scene code, and `golden/bazaar-entrance.txt`, a recorded run with seed 7. |
 | `converter/` | The AS3-to-TypeScript converter and its tests. |
 
 ## The converter
@@ -78,10 +78,8 @@ It edits each file's original text instead of re-printing it, so comments, strin
 - **When statics run.** Static initializers run at load time, in that order. The exception is a class whose initializers read the running game (`CoC.instance`), which keeps AS3's timing: its statics run on the class's first use, through `lazy`/`initOnFirstUse`. That's `SceneLib`, because of `new Inventory(CoC.instance.saves)`.
 
 **Not done yet:**
-- **Platform code:** anything using Flash APIs, `[Embed]` assets, E4X XML, or `CONFIG::` blocks around whole definitions is reported, not converted. That's the code being rewritten by hand.
+- **Platform code:** anything using Flash APIs, `[Embed]` assets, E4X XML, or `CONFIG::` blocks around whole definitions is reported, not converted. That's the code being rewritten by hand. The rewrite of `CoCButton.click` must call the callback with no arguments, as the AS3 version does with `this._callback()`. Every button, whether clicked or pressed from the keyboard, reaches game code through that call. AS3 throws when a function gets more arguments than it declares, so upstream never passes an event to a scene function. JavaScript passes extra arguments silently: `PlayerAppearance.appearance(debug = false)`, a top-menu callback, would read the click event as `debug`. The hand port's `DomView` already follows this rule, and `test/view.test.ts` checks it.
 - **Indirect game-state reads:** a static initializer that reads the game only through a function it calls isn't detected. It would fail at load with a null `CoC.instance`, and the fix is to give its class first-use timing. The analysis can't tell which calls really run while loading: about 30,000 call paths from `PerkLib` and `StatusEffects` could reach code that reads `CoC`, most of them likely error handling.
-- **Click events:** scene callbacks must never receive the click event. For example, `ExplorationEngine.done(timePassedMinutes)` would take it as its argument.
-
 ## Licence
 
 Code written for this repository is public domain under the [Unlicense](LICENSE). Game content from CoCX is not: it stays copyright Fenoxo and the CoCX contributors. [NOTICE](NOTICE) explains which files are which.
