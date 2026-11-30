@@ -1,0 +1,24 @@
+CoCX-TS
+=======
+
+This repository holds two kinds of material, under different terms.
+
+1. Code written for CoCX-TS
+
+   The AS3-to-TypeScript converter, the AS3 compatibility runtime, the user
+   interface shell, the build, test and packaging tooling, and anything else
+   first written here from scratch are released into the public domain under
+   the Unlicense (see LICENSE).
+
+2. Corruption of Champions / CoCX game content
+
+   Everything taken, converted or ported from the upstream CoCX repository
+   (https://github.com/Ormael13/CoCX) is NOT covered by LICENSE. That includes
+   story text, scenes, game logic, item/perk/monster data, images, sounds and
+   fonts. Upstream states: "Everything is copyright Fenoxo (fenoxo.com)", with
+   modifications by the CoCX contributors. It is used here on the same terms
+   as upstream, and converting it to TypeScript does not change who owns it.
+
+   A file that ports, converts or closely follows an upstream file belongs to
+   this category even if it was rewritten by hand. If unsure, treat a file as
+   category 2.
