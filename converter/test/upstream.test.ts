@@ -252,6 +252,16 @@ test("EngineCore, whose clone copies through a ByteArray, converts with nothing 
 	assert.deepEqual(left, []);
 });
 
+test("GamedataExporter, which saves its export as a file, converts with nothing left, and no file the game builds reports FileReference", { skip }, () => {
+	assert.deepEqual(convertFile(corpus(), corpus().files.get("classes/internals/GamedataExporter.as")!).diagnostics, []);
+	const left: string[] = [];
+	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
+		if (!/\bFileReference\b/.test(file.src)) continue;
+		for (const d of convertFile(corpus(), file).diagnostics) if (/"FileReference"/.test(d.message)) left.push(`${file.path}:${d.line} ${d.message}`);
+	}
+	assert.deepEqual(left, []);
+});
+
 test("every Keyboard key code the game names is in the runtime helper", { skip }, () => {
 	const left: string[] = [];
 	for (const file of corpus().reachableFrom(ENTRY_POINT)) {

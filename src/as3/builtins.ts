@@ -11,8 +11,8 @@
  * `TraceTarget` and `LogEventLevel`, and `Proxy`, which DefaultDict extends,
  * the types of the `IExternalizable` interface that Enum implements,
  * `Keyboard`'s key codes, `SharedObject`, the local storage saves use,
- * `navigateToURL` with its `URLRequest`, and `ByteArray`, whose AMF3 save
- * files are written in.
+ * `navigateToURL` with its `URLRequest`, `ByteArray`, whose AMF3 save
+ * files are written in, and `FileReference`, which saves one as a file.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -190,7 +190,7 @@ const define = (object: object, key: string, value: unknown) =>
  * flash.utils.ByteArray, with AMF3, the format Flash stores objects in. Saves writes a save file with writeObject and
  * reads one with readObject, EngineCore.clone copies an object through one, and GamedataExporter writes its export
  * with writeUTFBytes. As in Flash, each call writes or reads at `position` and moves it on, and reading past the end
- * throws. Reading and writing the files is platform code, which moves the bytes with writeByte and readUnsignedByte.
+ * throws. FileReference.save saves one as a file. Loading a file is platform code, which puts the bytes in with writeByte.
  * shortcut: writeObject writes plain data, which is what saves hold: undefined, null, booleans, numbers, strings,
  * arrays with their named properties, and objects. An object is written as its own enumerable properties with no class
  * name, as Flash writes a class it has no alias for, and a function as undefined. A Date, Map, XML or other built-in
@@ -471,6 +471,34 @@ export function navigateToURL(request: URLRequest, window: string | null = null)
 	const opened = globalThis.open?.(request.url ?? undefined, window ?? "_blank");
 	// The opened page can't reach back into the game through window.opener, as it couldn't reach a SWF.
 	if (opened) opened.opener = null;
+}
+
+/**
+ * flash.net.FileReference, for save(). GamedataExporter saves its export as gamedata.js this way, and Saves saves a save
+ * file in the STANDALONE build. Flash opens a dialog where the player picks where to save; here the file downloads,
+ * under the name the call gives. A ByteArray is saved as its bytes, whatever its position, and anything else as UTF-8
+ * text. Without a page, as in Node, nothing is saved.
+ * shortcut: with no name, the browser picks one, where Flash's dialog asked the player. Only Saves' STANDALONE code passes
+ * none. Saves' load-from-file also calls browse() and load() and listens for their events: that's platform code.
+ */
+export class FileReference {
+	save(data: any, defaultFileName: string | null = null): void {
+		if (!globalThis.document) return;
+		let bytes: Uint8Array<ArrayBuffer>;
+		if (data instanceof ByteArray) {
+			const at = data.position;
+			data.position = 0;
+			bytes = Uint8Array.from({ length: data.length }, () => data.readUnsignedByte());
+			data.position = at;
+		}
+		else bytes = new TextEncoder().encode(String(data));
+		const link = document.createElement("a");
+		link.href = URL.createObjectURL(new Blob([bytes]));
+		link.download = defaultFileName ?? "";
+		link.click();
+		// Revoking the URL before the download has read it cancels the download in some browsers; FileSaver.js waits 40 s.
+		setTimeout(() => URL.revokeObjectURL(link.href), 40_000);
+	}
 }
 
 /**
