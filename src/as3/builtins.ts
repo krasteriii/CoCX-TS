@@ -8,7 +8,7 @@
  * its AS3 name, for `getQualifiedClassName` and `getDefinitionByName`.
  */
 import { int, uint } from "./coerce.ts";
-import { XML, XMLList } from "./xml.ts";
+import { escape as escapeXml, XML, XMLList } from "./xml.ts";
 
 /**
  * AS3 conditional-compilation flags. Upstream's build sets them per target
@@ -66,6 +66,48 @@ export function getDefinitionByName(name: string): any {
 	const cls = classesByName.get(name.replace("::", "."));
 	if (!cls) throw new ReferenceError(`Error #1065: Variable ${name} is not defined.`);
 	return cls;
+}
+
+/**
+ * flash.utils.describeType: XML listing a class's static members, or an
+ * instance's members including inherited ones. Upstream reads the names:
+ * Enum.initEnum names each enum value from its class's `constant` children,
+ * while loading. Utils.keys(o, true) lists `variable`, `constant` and
+ * `method`, and EngineCore and DebugMenu list a scene's methods and variables.
+ * Members are read from the JavaScript object without running a getter.
+ * Methods and accessors come from the prototype chain first, so a method that
+ * bindAllMethods copied onto the instance stays a method. Fields come from own
+ * enumerable properties. A field's `type` is its value's class, where AS3
+ * gives the declared one.
+ * shortcut: stripped types can't tell const from var or public from private, so a class's fields all read as
+ * `constant`, an instance's as `variable`, and private members are listed too. Exact for what upstream
+ * describes: kFLAGS and CockTypesEnum have only public static consts, and the instances feed debug tools.
+ * `factory`, `extendsClass` and `metadata` children are left out: upstream doesn't read them.
+ */
+export function describeType(value: unknown): XML {
+	const isClass = typeof value === "function";
+	const owners: object[] = [];
+	if (isClass) owners.push(value);
+	else if (value !== null && value !== undefined) {
+		for (let p = Object.getPrototypeOf(Object(value)); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) owners.push(p);
+		owners.push(Object(value));
+	}
+	const attr = (s: string): string => `"${escapeXml(s, true)}"`;
+	const typeOf = (v: unknown): string => v === null || v === undefined ? "*" : typeof v === "function" ? (classNames.has(v) ? "Class" : "Function") : getQualifiedClassName(v);
+	const seen = new Set(["constructor"]);
+	let markup = `<type name=${attr(getQualifiedClassName(value))}>`;
+	for (const owner of owners) {
+		for (const name of Object.getOwnPropertyNames(owner)) {
+			if (seen.has(name)) continue;
+			seen.add(name);
+			const d = Object.getOwnPropertyDescriptor(owner, name)!;
+			// Enumerable: a field, including a static that initOnFirstUse turned into an accessor. A class's own length, name and prototype aren't.
+			if (d.enumerable) markup += `<${isClass ? "constant" : "variable"} name=${attr(name)} type=${attr("value" in d ? typeOf(d.value) : "*")}/>`;
+			else if (d.get || d.set) markup += `<accessor name=${attr(name)} access="${d.get && d.set ? "readwrite" : d.get ? "readonly" : "writeonly"}"/>`;
+			else if (typeof d.value === "function") markup += `<method name=${attr(name)}/>`;
+		}
+	}
+	return XML.from(`${markup}</type>`);
 }
 
 /** AS3 `trace(...)`: arguments joined by spaces, like the Flash debug log. */
