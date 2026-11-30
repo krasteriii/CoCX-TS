@@ -10,7 +10,8 @@
  * uses: `IllegalOperationError`, `NumberFormatter`, mx.logging's `Log`,
  * `TraceTarget` and `LogEventLevel`, and `Proxy`, which DefaultDict extends,
  * the types of the `IExternalizable` interface that Enum implements,
- * `Keyboard`'s key codes, and `SharedObject`, the local storage saves use.
+ * `Keyboard`'s key codes, `SharedObject`, the local storage saves use, and
+ * `navigateToURL` with its `URLRequest`.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -256,6 +257,26 @@ globalThis.document?.addEventListener("visibilitychange", () => {
 		}
 	}
 });
+
+/** flash.net.URLRequest. Upstream only builds one from a URL and passes it to navigateToURL or a loader. */
+export class URLRequest {
+	url: string | null;
+
+	constructor(url: string | null = null) {
+		this.url = url;
+	}
+}
+
+/**
+ * flash.net.navigateToURL, which EngineCore.openURL calls for the main menu's "Mod Thread" button. As in Flash, it opens
+ * `request.url` in a new browser window unless `window` names another, such as "_self". Without `open`, as in Node, it
+ * does nothing.
+ */
+export function navigateToURL(request: URLRequest, window: string | null = null): void {
+	const opened = globalThis.open?.(request.url ?? undefined, window ?? "_blank");
+	// The opened page can't reach back into the game through window.opener, as it couldn't reach a SWF.
+	if (opened) opened.opener = null;
+}
 
 /** mx.logging.LogEventLevel. A target logs the messages at its level and above. */
 export const LogEventLevel = { ALL: 0, DEBUG: 2, INFO: 4, WARN: 6, ERROR: 8, FATAL: 1000 } as const;

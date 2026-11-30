@@ -891,6 +891,44 @@ test("flash.net.SharedObject becomes the runtime helper, as a value and as a typ
 	assert.equal(Slots.exists("CoC_1"), true);
 });
 
+test("flash.net.navigateToURL and URLRequest become the runtime helpers, as values and as a type", async (t) => {
+	// The shapes of EngineCore.openURL and CoCLoader's typed request.
+	const sources: [string, string][] = [["classes/Links.as", `package classes {
+	import flash.net.URLRequest;
+	import flash.net.navigateToURL;
+
+	public class Links {
+		public static function openURL(url:String):void {
+			navigateToURL(new URLRequest(url), "_blank");
+		}
+
+		public static function request(path:String):URLRequest {
+			var req:URLRequest = new URLRequest(path);
+			return req;
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const links = convertFile(corpus, corpus.files.get("classes/Links.as")!);
+	assert.deepEqual(links.diagnostics, []);
+	has(`import { navigateToURL, registerClass, URLRequest } from "../as3/builtins.ts";`, links);
+	has(`var req:URLRequest = new URLRequest(path);`, links);
+	const js = stripTypeScriptTypes(links.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Links } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	assert.equal(Links.request("res/model.xml").url, "res/model.xml");
+	assert.doesNotThrow(() => Links.openURL("https://example.com/"), "without window.open, as in Node, nothing happens");
+
+	const opened = { opener: {} as unknown };
+	const calls: unknown[][] = [];
+	Object.defineProperty(globalThis, "open", { value: (...args: unknown[]) => (calls.push(args), opened), configurable: true });
+	t.after(() => delete (globalThis as any).open);
+	Links.openURL("https://example.com/");
+	const { navigateToURL, URLRequest } = await import("../../src/as3/builtins.ts");
+	navigateToURL(new URLRequest("https://example.com/b"));
+	assert.deepEqual(calls, [["https://example.com/", "_blank"], ["https://example.com/b", "_blank"]], "Flash's default window, null, is a new one");
+	assert.equal(opened.opener, null, "the opened page can't reach back into the game");
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);
