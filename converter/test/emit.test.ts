@@ -5,13 +5,25 @@ import { stripTypeScriptTypes } from "node:module";
 import { Corpus } from "../corpus.ts";
 import { convertFile, type Converted } from "../emit.ts";
 
+// Named BaseContent, the class whose statics also get instance versions.
 const BASE = `package classes {
-	public class Base {
+	import classes.internals.Utils;
+
+	public class BaseContent extends Utils {
 		protected static function say(text:String):void {}
+		protected static function get hour():int { return 7; }
+		protected static function log(text:String):void {}
+		public static const LIMIT:int = 3;
+		private static function secret():void {}
 		protected function get hp():int { return 7; }
 		protected var count:int;
-		public static function rand(max:int):int { return 0; }
 		protected function later(fn:Function):void {}
+	}
+}`;
+
+const UTILS = `package classes.internals {
+	public class Utils {
+		public static function rand(max:int):int { return 0; }
 	}
 }`;
 
@@ -24,7 +36,7 @@ const THING = `package classes {
 const ROOM = `package classes.scenes {
 	import classes.*;
 
-	public class Room extends Base {
+	public class Room extends BaseContent {
 		private static var visits:int;
 		public var thing:Thing = new Thing();
 
@@ -64,18 +76,31 @@ const ROOM = `package classes.scenes {
 		}
 
 		public function set size(v:int):void {}
+
+		public function statics():void {
+			var h:int = hour + LIMIT;
+		}
+
+		public static function shout():void {
+			say("loud");
+		}
+
+		protected function log(text:String):void {}
 	}
 }`;
 
-function convert(): Converted {
-	const corpus = new Corpus([["classes/Base.as", BASE], ["classes/Thing.as", THING], ["classes/scenes/Room.as", ROOM]]);
-	return convertFile(corpus, corpus.files.get("classes/scenes/Room.as")!);
+function convert(path: string): Converted {
+	const corpus = new Corpus([
+		["classes/BaseContent.as", BASE], ["classes/internals/Utils.as", UTILS], ["classes/Thing.as", THING], ["classes/scenes/Room.as", ROOM],
+	]);
+	return convertFile(corpus, corpus.files.get(path)!);
 }
 
-const room = convert();
+const room = convert("classes/scenes/Room.as");
+const base = convert("classes/BaseContent.as");
 
-function has(snippet: string): void {
-	assert.ok(room.code.includes(snippet), `expected the output to contain:\n  ${snippet}\n--- output ---\n${room.code}`);
+function has(snippet: string, out: Converted = room): void {
+	assert.ok(out.code.includes(snippet), `expected the output to contain:\n  ${snippet}\n--- output ---\n${out.code}`);
 }
 
 test("the output is valid TypeScript with only erasable syntax", () => {
@@ -86,14 +111,15 @@ test("the output is valid TypeScript with only erasable syntax", () => {
 test("imports are generated from the names the file uses, values and types apart", () => {
 	has(`import { asType, eachValue, isType, trace } from "../../as3/builtins.ts";`);
 	has(`import { int } from "../../as3/coerce.ts";`);
-	has(`import { Base } from "../Base.ts";`);
+	has(`import { BaseContent } from "../BaseContent.ts";`);
+	has(`import { Utils } from "../internals/Utils.ts";`);
 	has(`import { Thing } from "../Thing.ts";`);
 	assert.ok(!room.code.includes("import classes"), "AS3 imports are removed");
 	assert.ok(!room.code.includes("package"), "the package wrapper is removed");
 });
 
 test("declarations take TypeScript's form", () => {
-	has("export class Room extends Base {");
+	has("export class Room extends BaseContent {");
 	has("private static visits:int = 0;");
 	has("thing:Thing = new Thing();");
 	has("constructor() { super();");
@@ -101,10 +127,25 @@ test("declarations take TypeScript's form", () => {
 	has("set size(v:int) {}");
 });
 
-test("members get this. and the class's own statics get its name", () => {
+test("members get this. and statics get their class's name", () => {
 	has(`this.say("hi");`);
 	has("Room.visits++;");
-	has("this.rand(3);");
+	has("Utils.rand(3);");
+});
+
+test("BaseContent's statics get instance versions that forward to them", () => {
+	has("protected say(...args: Parameters<typeof BaseContent.say>) { return BaseContent.say(...args); }", base);
+	has("protected get hour() { return BaseContent.hour; }", base);
+	has("protected static say(text:string):void {}", base);
+	assert.ok(!base.code.includes("secret(...args"), "private statics can't be reached from subclasses, so they get none");
+	assert.ok(!base.code.includes("get LIMIT"), "static fields stay static only");
+	assert.doesNotThrow(() => stripTypeScriptTypes(base.code));
+});
+
+test("subclasses reach those instance versions through this, except from static code", () => {
+	has("var h:int = this.hour + BaseContent.LIMIT;");
+	has(`BaseContent.say("loud");`);
+	has("protected override log(text:string):void {}");
 });
 
 test("values stored into int slots are coerced the way AS3 does it", () => {

@@ -51,6 +51,19 @@ test("the files reachable from CoC.as are the game, without the unused ones", { 
 	}
 });
 
+test("BaseContent.as converts, with an instance version of each static method and accessor", { skip }, () => {
+	const converted = convertFile(corpus(), corpus().files.get("classes/BaseContent.as")!);
+	assert.deepEqual(converted.diagnostics, []);
+	assert.doesNotThrow(() => stripTypeScriptTypes(converted.code));
+	for (const line of [
+		"protected static outputText(output:string):void",
+		"protected outputText(...args: Parameters<typeof BaseContent.outputText>) { return BaseContent.outputText(...args); }",
+		"protected get player() { return BaseContent.player; }",
+		"protected get flags() { return BaseContent.flags; }",
+	]) assert.ok(converted.code.includes(line), `missing: ${line}`);
+	assert.ok(!/get USEFATG_NORMAL/.test(converted.code), "static fields get no instance version");
+});
+
 // The six methods ported by hand in src/ must come out of the converter the
 // same, token for token (comments and spacing aside). The hand port is checked
 // by replaying a recorded playthrough, so matching it means the converted code

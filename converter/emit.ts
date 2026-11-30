@@ -6,7 +6,7 @@
  */
 import { posix } from "node:path";
 import type * as A from "./ast.ts";
-import type { ClassInfo, Corpus, Def, SourceFile } from "./corpus.ts";
+import type { ClassInfo, Corpus, Def, MemberInfo, SourceFile } from "./corpus.ts";
 import { lineCol } from "./lexer.ts";
 
 export interface Diagnostic {
@@ -34,6 +34,21 @@ const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace"]);
 
 /** Fine as AS3 variable names, but not as JavaScript strict-mode bindings. They get a trailing "_". */
 const STRICT_RESERVED = new Set(["let", "yield", "await", "enum", "implements", "package", "private", "protected", "public", "static", "interface"]);
+
+/**
+ * Classes whose static methods and accessors also become instance members.
+ * Scenes call BaseContent's statics without a prefix about 250,000 times from
+ * instance code, which becomes `this.x`. But static code uses them too (837
+ * times) and a few classes outside the hierarchy write `BaseContent.x`, so
+ * the static stays and the instance member forwards to it. Static fields
+ * stay static only: as instance fields, each scene would get its own copy of
+ * shared state.
+ */
+const FORWARDED_STATICS = new Set(["classes.BaseContent"]);
+
+function isForwarded(m: MemberInfo): boolean {
+	return m.static && !m.private && (m.kind === "method" || m.kind === "accessor") && FORWARDED_STATICS.has(m.owner.fqn);
+}
 
 /** AS3 top-level names that mean the same thing in JavaScript. */
 const JS_GLOBALS = new Set([
@@ -360,8 +375,9 @@ class Emitter {
 	}
 
 	/** TypeScript modifiers in the order TypeScript requires. `public`, `internal` and `final` are dropped. */
-	private modifiers(mods: A.Name[], readonly: boolean): string {
+	private modifiers(mods: A.Name[], readonly: boolean, override = false): string {
 		const names = new Set(mods.map((m) => m.name));
+		if (override) names.add("override");
 		for (const m of mods) {
 			if (!["public", "private", "protected", "internal", "static", "override", "final", "native", "virtual", "dynamic"].includes(m.name)) {
 				this.diag(m.start, `Namespace modifier "${m.name}" was dropped`);
@@ -410,7 +426,11 @@ class Emitter {
 		const isConstructor = fn.name?.name === cls.name && !fn.accessor;
 		if (isConstructor) this.edits.replace(start, fn.name!.end, "constructor");
 		else {
-			const mods = this.modifiers(m.modifiers, false);
+			// AS3 never marks a method that shadows an ancestor's static as `override`, but once that static
+			// has an instance version, TypeScript needs it.
+			const base = this.corpus.superclass(cls);
+			const shadowed = !isStatic && fn.name && base ? this.corpus.findMember(base, fn.name.name) : null;
+			const mods = this.modifiers(m.modifiers, false, shadowed !== null && isForwarded(shadowed));
 			this.edits.replace(start, this.skipSpace(fn.keyword.end), mods ? mods + " " : "");
 		}
 		// TypeScript setters and constructors can't declare a return type.
@@ -423,6 +443,26 @@ class Emitter {
 		const callsSuper = fn.body.body.some((s) => s.kind === "ExprStmt" && s.expr.kind === "Call" && s.expr.callee.kind === "Super");
 		if (isConstructor && this.corpus.superclass(cls) && !callsSuper) this.edits.insert(fn.body.start + 1, " super();");
 		this.body(fn, ctx);
+		const member = fn.name ? cls.members.get(fn.name.name) : undefined;
+		if (isStatic && member && isForwarded(member) && !m.modifiers.some((x) => x.name === "private")) this.instanceForwarder(m, cls);
+	}
+
+	/** The instance member that forwards to a static, on the line after it. */
+	private instanceForwarder(m: A.MethodDef, cls: ClassInfo): void {
+		const fn = m.fn;
+		const name = fn.name!.name;
+		const target = `${cls.name}.${name}`;
+		const access = m.modifiers.some((x) => x.name === "protected") ? "protected " : "";
+		const text = fn.accessor === "get" ? `${access}get ${name}() { return ${target}; }`
+			: fn.accessor === "set" ? `${access}set ${name}(value: typeof ${target}) { ${target} = value; }`
+			: `${access}${name}(...args: Parameters<typeof ${target}>) { return ${target}(...args); }`;
+		const src = this.src;
+		const lineStart = src.lastIndexOf("\n", m.start - 1) + 1;
+		const indent = /^[ \t]*/.exec(src.slice(lineStart))![0];
+		const eol = src.includes("\r\n") ? "\r\n" : "\n";
+		const nextLine = src.indexOf("\n", fn.end);
+		if (nextLine < 0) this.edits.insert(src.length, eol + indent + text);
+		else this.edits.insert(nextLine + 1, indent + text + eol);
 	}
 
 	private field(f: A.FieldDef, cls: ClassInfo): void {
@@ -776,7 +816,9 @@ class Emitter {
 		const cls = ctx.cls;
 		const m = cls ? this.corpus.findMember(cls, name) : null;
 		if (m && cls) {
-			if (m.static && (ctx.isStatic || m.owner === cls)) {
+			// A static is reached through its class, except from instance code in a subclass when the static
+			// also has an instance version, which subclasses can override.
+			if (m.static && (ctx.isStatic || m.owner === cls || !isForwarded(m))) {
 				this.edits.insert(e.start, `${m.owner.name}.`);
 				this.useDef(m.owner, "value");
 				return;
@@ -785,8 +827,6 @@ class Emitter {
 				this.diag(e.start, `Instance member "${name}" used in a static context`);
 				return;
 			}
-			// shortcut: an inherited static becomes `this.x`, relying on the hand-written base classes exposing
-			// such statics as instance members. Converting BaseContent.as itself needs those statics made instance members.
 			if (ctx.alias) ctx.alias.used = true;
 			this.edits.insert(e.start, ctx.alias ? "self." : "this.");
 			return;
