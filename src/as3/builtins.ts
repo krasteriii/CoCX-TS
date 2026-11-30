@@ -156,10 +156,12 @@ export interface ILogger {
  * mx.logging.Log, for LoggerFactory. Upstream's CoC.setUpLogging traces the
  * log at WARN and up, or DEBUG and up in debug builds, as "[WARN] category
  * message" after the date and time; this writes the same to the console.
- * shortcut: no targets or levels to set, no logger cache, and a message's `{0}` isn't filled from extra arguments.
+ * shortcut: no levels to set, no logger cache, and a message's `{0}` isn't filled from extra arguments.
  * Upstream configures logging only in CoC.setUpLogging, never compares loggers and passes only a message.
  */
 export const Log = {
+	/** Takes CoC.setUpLogging's trace target and ignores it: the console logger needs no target. */
+	addTarget(_target: unknown): void {},
 	getLogger(category: string): ILogger {
 		const at = (level: string, write: (text: string) => void, debugOnly = false) => (message: string): void => {
 			if (!debugOnly || CONFIG.debug) write(`[${level}] ${category} ${message}`);

@@ -200,6 +200,7 @@ test("NumberFormatter formats as Flex's does with its en_US defaults", () => {
 test("Log writes WARN and up to the console, and DEBUG and INFO too in debug builds, as upstream's trace target did", (t) => {
 	const lines: string[] = [];
 	for (const method of ["debug", "info", "warn"] as const) t.mock.method(console, method, (text: string) => lines.push(`${method}: ${text}`));
+	assert.doesNotThrow(() => Log.addTarget({}), "CoC.setUpLogging adds its trace target while modules load");
 	const logger = Log.getLogger("classes.StatusEffects.TemporaryBuff");
 	assert.equal(logger.category, "classes.StatusEffects.TemporaryBuff");
 	logger.debug("buffHost()");
