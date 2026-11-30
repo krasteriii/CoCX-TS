@@ -645,6 +645,60 @@ test("describeType becomes the runtime helper, also where it's named with its pa
 	assert.deepEqual(Color.keys(Color.RED), ["name"]);
 });
 
+test("game logic's Flash and Flex classes become runtime helpers, and `extends Object` is dropped", async () => {
+	// The shapes of upstream's LoggerFactory, TemporaryBuff, Creature.checkVaginaPresent and Utils.formatNumber.
+	const sources: [string, string][] = [["classes/Stats.as", `package classes {
+	import flash.errors.IllegalOperationError;
+	import flash.utils.getQualifiedClassName;
+	import mx.formatters.NumberFormatter;
+	import mx.logging.ILogger;
+	import mx.logging.Log;
+
+	public class Stats extends Object {
+		private static var LOGGER:ILogger = Log.getLogger(getQualifiedClassName(Stats).replace(/::/g, "."));
+		public var hp:Number = 10;
+
+		public function Stats() {
+		}
+
+		public static function formatNumber(value:Number):String {
+			var nf:NumberFormatter = new NumberFormatter();
+			return nf.format(value);
+		}
+
+		public function checkAlive():void {
+			if (hp <= 0) throw new IllegalOperationError("Creature is dead.");
+			LOGGER.debug("alive");
+		}
+
+		public function check():String {
+			try { checkAlive(); }
+			catch (e:IllegalOperationError) { return (e is IllegalOperationError) + " " + e.message; }
+			catch (e:Error) { return "other"; }
+			return "alive";
+		}
+
+		public static function category():String { return LOGGER.category; }
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const stats = convertFile(corpus, corpus.files.get("classes/Stats.as")!);
+	assert.deepEqual(stats.diagnostics, []);
+	has("export class Stats {", stats);
+	has("private static LOGGER:ILogger = Log.getLogger(", stats);
+	has("var nf:NumberFormatter = new NumberFormatter();", stats);
+	has(`import { getQualifiedClassName, IllegalOperationError, type ILogger, isType, Log, NumberFormatter, registerClass } from "../as3/builtins.ts";`, stats);
+	const js = stripTypeScriptTypes(stats.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Stats } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	const s = new Stats();
+	assert.equal(s.hp, 10, "constructs: with `extends Object` kept, the constructor would need a super() call");
+	assert.equal(s.check(), "alive");
+	s.hp = 0;
+	assert.equal(s.check(), "true Creature is dead.", "the IllegalOperationError clause catches it, not the Error one");
+	assert.equal(Stats.formatNumber(1234567.5), "1,234,567.5");
+	assert.equal(Stats.category(), "classes.Stats");
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);

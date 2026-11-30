@@ -29,13 +29,15 @@ const HELPERS = new Map([
 	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
 	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", BUILTINS],
 	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS], ["describeType", BUILTINS],
+	["IllegalOperationError", BUILTINS], ["NumberFormatter", BUILTINS], ["Log", BUILTINS], ["ILogger", BUILTINS],
 	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
 export const LOAD_ORDER_MODULE = "all.ts";
-/** AS3 names the converter maps to a helper of the same name. */
-const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "describeType", "XML", "XMLList"]);
+/** AS3 names the converter maps to a helper of the same name. ILogger is a type only, so it's not here: see mapType. */
+const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "describeType", "XML", "XMLList",
+	"IllegalOperationError", "NumberFormatter", "Log"]);
 
 /**
  * The E4X methods of XML and XMLList (src/as3/xml.ts), by the type they return.
@@ -317,7 +319,6 @@ class Emitter {
 	// ---- Types ----
 
 	private mapType(t: A.TypeRef): string {
-		if (t.name === "int" || t.name === "uint" || t.name === "XML" || t.name === "XMLList") return this.useHelper(t.name, "type");
 		const builtin = TYPE_NAMES.get(t.name);
 		if (builtin) return builtin;
 		if (t.name === "Vector" || t.name === "__AS3__.vec.Vector") return `${t.args[0] ? this.mapType(t.args[0]) : "any"}[]`;
@@ -326,6 +327,8 @@ class Emitter {
 			this.useDef(def, "type");
 			return def.name;
 		}
+		// int, uint, and the Flash and Flex types a helper stands in for, such as XML and ILogger.
+		if (HELPERS.has(t.name)) return this.useHelper(t.name, "type");
 		this.diag(t.start, `Unknown type "${t.name}"`);
 		return "any";
 	}
@@ -459,6 +462,11 @@ class Emitter {
 		// Interfaces are values too, for `is` and `as`: see defineInterface in src/as3/builtins.ts.
 		const bases: string[] = [];
 		for (const t of c.extends) {
+			// Every AS3 class extends Object anyway. In JavaScript the clause would need a super() call, which constructors get only for a game base class.
+			if (t.name === "Object") {
+				this.edits.replace(c.name.end, t.end, "");
+				continue;
+			}
 			const def = this.corpus.resolve(t.name, this.file);
 			if (def?.kind === "class") {
 				this.useDef(def, "value");
@@ -834,6 +842,7 @@ class Emitter {
 			this.useDef(def, "value");
 			return def.name;
 		}
+		if (AS3_GLOBAL_HELPERS.has(t.name)) return this.useHelper(t.name);
 		if (!JS_GLOBALS.has(t.name)) this.diag(t.start, `Unknown name "${t.name}"`);
 		return t.name;
 	}

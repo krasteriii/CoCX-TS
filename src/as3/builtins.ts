@@ -6,6 +6,8 @@
  * Interfaces get a runtime value from `defineInterface`, and implementing
  * classes call `implementInterfaces`. Every class calls `registerClass` with
  * its AS3 name, for `getQualifiedClassName` and `getDefinitionByName`.
+ * It also stands in for the few Flash and Flex library classes game logic
+ * uses: `IllegalOperationError`, `NumberFormatter` and mx.logging's `Log`.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -114,6 +116,59 @@ export function describeType(value: unknown): XML {
 export function trace(...args: unknown[]): void {
 	console.log(args.map(String).join(" "));
 }
+
+/** flash.errors.IllegalOperationError, which Creature and LoggerFactory throw. A class of its own, so `is` and `catch` can tell it apart. */
+export class IllegalOperationError extends Error {
+	override name = "IllegalOperationError";
+}
+
+/**
+ * mx.formatters.NumberFormatter with Flex's en_US defaults, for Utils.formatNumber:
+ * every digit kept, unrounded, with "," between thousands. As in Flex, a value
+ * between -1 and 1 has no leading zero (0.5 gives ".5"), and NaN gives "".
+ * shortcut: Flex also parses a string such as "1,234"; upstream formats only Numbers.
+ */
+export class NumberFormatter {
+	format(value: number): string {
+		if (Number.isNaN(value)) return "";
+		let digits = String(Math.abs(value));
+		// Flex writes out what toString puts in exponent form: from 1e21 up, and under 1e-6.
+		const exp = /^(\d)\.?(\d*)e([-+]\d+)$/.exec(digits);
+		if (exp) {
+			const power = Number(exp[3]);
+			digits = power < 0 ? `0.${"0".repeat(-power - 1)}${exp[1]}${exp[2]}` : (exp[1] + exp[2]).padEnd(power + 1, "0");
+		}
+		const [whole, fraction] = digits.split(".");
+		const text = (Math.abs(value) >= 1 ? whole.replace(/\B(?=(\d{3})+$)/g, ",") : value === 0 ? "0" : "") + (fraction ? `.${fraction}` : "");
+		return value < 0 ? `-${text}` : text;
+	}
+}
+
+/** The part of mx.logging's ILogger that upstream calls. */
+export interface ILogger {
+	readonly category: string;
+	debug(message: string): void;
+	info(message: string): void;
+	warn(message: string): void;
+}
+
+/**
+ * mx.logging.Log, for LoggerFactory. Upstream's CoC.setUpLogging traces the
+ * log at WARN and up, or DEBUG and up in debug builds, as "[WARN] category
+ * message" after the date and time; this writes the same to the console.
+ * shortcut: no levels to set, no logger cache, and a message's `{0}` isn't filled from extra arguments.
+ * Upstream configures logging only in CoC.setUpLogging, never compares loggers and passes only a message.
+ */
+export const Log = {
+	/** Takes CoC.setUpLogging's trace target and ignores it: the console logger needs no target. */
+	addTarget(_target: unknown): void {},
+	getLogger(category: string): ILogger {
+		const at = (level: string, write: (text: string) => void, debugOnly = false) => (message: string): void => {
+			if (!debugOnly || CONFIG.debug) write(`[${level}] ${category} ${message}`);
+		};
+		return { category, debug: at("DEBUG", console.debug, true), info: at("INFO", console.info, true), warn: at("WARN", console.warn) };
+	},
+};
 
 type Constructor<T> = abstract new (...args: any[]) => T;
 
