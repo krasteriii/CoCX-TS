@@ -210,6 +210,10 @@ test("DefaultDict, the flags table, converts and reads unset flags as 0", { skip
 	assert.ok(12345 in flags);
 });
 
+test("Enum, the base of every enum class, converts with nothing left by hand", { skip }, () => {
+	assert.deepEqual(convertFile(corpus(), corpus().files.get("classes/Enum.as")!).diagnostics, []);
+});
+
 test("converted Bazaar.as matches the hand port", { skip }, () => {
 	const converted = convertFile(corpus(), corpus().files.get("classes/Scenes/Places/Bazaar.as")!);
 	assert.deepEqual(converted.diagnostics, [], "nothing in Bazaar.as is left to convert by hand");
