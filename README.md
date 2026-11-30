@@ -45,7 +45,7 @@ $env:COCX_UPSTREAM = "C:\path\to\CoCX"; npm test
 | `src/classes/EngineCore.ts` | The text pane and 15 buttons, held as plain data. `addButton` keeps the AS3 signature and argument rules. |
 | `src/classes/BaseContent.ts` | Base class for scenes, and `bindAllMethods`, which keeps `this` on methods passed as callbacks. |
 | `src/classes/Parser/Parser.ts` | The three `[tags]` this scene uses. |
-| `src/as3/` | Helpers that restore AS3 behaviour: `int`/`uint` coercion, the `DefaultDict` flags table, a seedable `rand`, and the `is`, `as`, `for each`, `trace` and `CONFIG::` replacements that converted code calls. |
+| `src/as3/` | Helpers that restore AS3 behaviour: `int`/`uint` coercion, the `DefaultDict` flags table, a seedable `rand`, the `is`, `as`, `for each`, `trace` and `CONFIG::` replacements that converted code calls, and `lazy`/`initOnFirstUse` for statics that keep AS3's first-use timing. |
 | `src/boot.ts` | Builds the scene singletons in a fixed order at startup. |
 | `src/ui/` | The HTML view that replaces `coc/view` and the bit101 components. |
 | `test/` | Headless playthroughs, plus `golden/bazaar-entrance.txt`, a recorded run with seed 7. |
@@ -73,10 +73,12 @@ It edits each file's original text instead of re-printing it, so comments, strin
 - `is`, `as` and `for each` use small runtime helpers.
 - Function expressions become arrow functions so they keep the instance. Nested `function` helpers stay hoisted and reach members through `self`.
 - Smaller fixes: `Vector.<T>` becomes arrays, `CONFIG::` flags are checked at runtime, numbers like `010` become `10`, and local names that strict mode reserves get a trailing `_`.
+- **Load order.** Upstream's imports form cycles (`BaseContent → SceneLib → Camp → BaseContent`). With direct ES imports, a subclass could load before its base class and fail with "Cannot access 'BaseContent' before initialization". So `convert` writes `all.ts`, which re-exports every game class, and every converted file imports game classes from it. That makes its order the order modules load. Each file comes after its base class and after whatever its static initializers and static statements use while loading, followed into the constructors and static methods they call. Those dependencies form no cycles across the 1,840 files. The program's entry point must import `all.ts` first.
+- **When statics run.** Static initializers run at load time, in that order. The exception is a class whose initializers read the running game (`CoC.instance`), which keeps AS3's timing: its statics run on the class's first use, through `lazy`/`initOnFirstUse`. That's `SceneLib`, because of `new Inventory(CoC.instance.saves)`.
 
 **Not done yet:**
 - **Platform code:** anything using Flash APIs, `[Embed]` assets, E4X XML, or `CONFIG::` blocks around whole definitions is reported, not converted. That's the code being rewritten by hand.
-- **Load order:** static initializers that construct objects still need explicit startup code. Otherwise ES module cycles throw "Cannot access X before initialization". See `SceneLib.ts`.
+- **Indirect game-state reads:** a static initializer that reads the game only through a function it calls isn't detected. It would fail at load with a null `CoC.instance`, and the fix is to give its class first-use timing. The analysis can't tell which calls really run while loading: about 30,000 call paths from `PerkLib` and `StatusEffects` could reach code that reads `CoC`, most of them likely error handling.
 - **Click events:** scene callbacks must never receive the click event. For example, `ExplorationEngine.done(timePassedMinutes)` would take it as its argument.
 
 ## Licence

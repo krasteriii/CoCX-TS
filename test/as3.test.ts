@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { asType, eachValue, isType } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
+import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
 import { rand, random, seedRandom } from "../src/as3/random.ts";
 import { BaseContent } from "../src/classes/BaseContent.ts";
@@ -93,4 +94,31 @@ test("eachValue visits what AS3 for each visits", () => {
 	assert.deepEqual([...eachValue({ a: 1, b: 2 })], [1, 2]);
 	assert.deepEqual([...eachValue(new Map([["k", 3]]))], [3]);
 	assert.deepEqual([...eachValue(null)], [], "for each over null runs zero times");
+});
+
+test("statics marked lazy run all at once, in order, on the class's first use", () => {
+	const ran: string[] = [];
+	class Lib {
+		static plain = 1;
+		static first: string = lazy(() => (ran.push("first"), "a"));
+		static second: string = lazy(() => (ran.push("second"), Lib.first + "b"));
+		static { initOnFirstUse(Lib); }
+	}
+	assert.deepEqual(ran, [], "nothing runs at load time");
+	assert.equal(Lib.plain, 1);
+	assert.deepEqual(ran, [], "constants don't trigger initialization");
+	assert.equal(Lib.second, "ab");
+	assert.deepEqual(ran, ["first", "second"], "both ran, in declaration order, on the first read");
+	Lib.first = "z";
+	assert.equal(Lib.first, "z", "later writes are plain writes");
+	assert.deepEqual(ran, ["first", "second"], "and nothing runs twice");
+});
+
+test("writing a lazy static first still runs the initializers before the write", () => {
+	class Lib {
+		static count: number = lazy(() => 5);
+		static { initOnFirstUse(Lib); }
+	}
+	Lib.count = 9;
+	assert.equal(Lib.count, 9);
 });

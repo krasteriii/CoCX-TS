@@ -1,0 +1,139 @@
+// Converted code has to load: base classes before subclasses, static initializers after what
+// they use, and statics that need the running game only once it exists. These tests convert a
+// small AS3 program with upstream's shapes, write it to a temp folder, and run it in Node.
+// The AS3 is written for these tests.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { Corpus } from "../corpus.ts";
+import { convertFile, LOAD_ORDER_MODULE, loadOrderModule } from "../emit.ts";
+
+const SOURCES: Record<string, string> = {
+	// The game object: its instance exists only once the game has started.
+	"classes/CoC.as": `package classes {
+		public class CoC {
+			private static var _instance:CoC;
+			public static function get instance():CoC { return _instance; }
+			public var saves:Object = { slot: 1 };
+			public function CoC() { _instance = this; }
+		}
+	}`,
+	"classes/internals/Utils.as": `package classes.internals {
+		public class Utils {
+			public static function rand(max:int):int { return 0; }
+		}
+	}`,
+	// BaseContent → SceneLib → Camp → BaseContent: upstream's import cycle.
+	"classes/BaseContent.as": `package classes {
+		import classes.Scenes.Camp;
+		import classes.Scenes.SceneLib;
+		import classes.internals.Utils;
+		public class BaseContent extends Utils {
+			protected function get camp():Camp { return SceneLib.camp; }
+		}
+	}`,
+	"classes/Scenes/SceneLib.as": `package classes.Scenes {
+		import classes.CoC;
+		public class SceneLib {
+			public static var camp:Camp = new Camp();
+			public static var inventory:Inventory = new Inventory(CoC.instance.saves);
+		}
+	}`,
+	"classes/Scenes/Camp.as": `package classes.Scenes {
+		import classes.BaseContent;
+		public class Camp extends BaseContent {
+			public function name():String { return "camp"; }
+		}
+	}`,
+	"classes/Scenes/Inventory.as": `package classes.Scenes {
+		public class Inventory {
+			public static var made:int = 0;
+			public var saves:Object;
+			public function Inventory(saves:Object) { this.saves = saves; made++; }
+		}
+	}`,
+	"classes/Scenes/Places/Bazaar.as": `package classes.Scenes.Places {
+		import classes.BaseContent;
+		public class Bazaar extends BaseContent {
+			public function where():String { return camp.name(); }
+		}
+	}`,
+	// A library that registers into another class while loading. Alphabetically PerkLib comes first.
+	"classes/PerkType.as": `package classes {
+		public class PerkType {
+			public static var LIBRARY:Object = {};
+			public var id:String;
+			public function PerkType(id:String) { this.id = id; LIBRARY[id] = this; }
+		}
+	}`,
+	"classes/PerkLib.as": `package classes {
+		public class PerkLib {
+			public static const AGILITY:PerkType = new PerkType("agility");
+		}
+	}`,
+	// An enum filled by a static statement, as in upstream's body parts.
+	"classes/EnumValue.as": `package classes {
+		public class EnumValue {
+			public static function add(list:Array, index:int, id:String):void { list[index] = id; }
+		}
+	}`,
+	"classes/BodyParts/Face.as": `package classes.BodyParts {
+		import classes.EnumValue;
+		public class Face {
+			public static var Types:Array = [];
+			public static const HUMAN:int = 0;
+			EnumValue.add(Types, HUMAN, "HUMAN");
+		}
+	}`,
+};
+
+/** Convert SOURCES into a new temp folder next to a copy of the runtime helpers. */
+function writeConverted(): string {
+	const corpus = new Corpus(Object.entries(SOURCES));
+	const dir = mkdtempSync(join(tmpdir(), "cocx-load-order-"));
+	cpSync(new URL("../../src/as3", import.meta.url), join(dir, "as3"), { recursive: true });
+	for (const file of corpus.files.values()) {
+		const out = convertFile(corpus, file);
+		assert.deepEqual(out.diagnostics, [], `${file.path} converts fully`);
+		mkdirSync(dirname(join(dir, out.path)), { recursive: true });
+		writeFileSync(join(dir, out.path), out.code);
+	}
+	writeFileSync(join(dir, LOAD_ORDER_MODULE), loadOrderModule(corpus, corpus.files.values()));
+	return dir;
+}
+
+const load = (dir: string, path: string) => import(pathToFileURL(join(dir, path)).href);
+
+test("loaded through all.ts, the program runs: bases first, initializers after what they use", async () => {
+	const dir = writeConverted();
+	try {
+		const corpus = new Corpus(Object.entries(SOURCES));
+		const order = loadOrderModule(corpus, corpus.files.values());
+		assert.ok(order.indexOf("PerkType.ts") < order.indexOf("PerkLib.ts"), "PerkType loads before the library that registers into it");
+		const game = await load(dir, LOAD_ORDER_MODULE);
+		assert.equal(game.PerkType.LIBRARY.agility, game.PerkLib.AGILITY);
+		assert.equal(game.Face.Types[game.Face.HUMAN], "HUMAN", "static statements run while loading");
+		assert.equal(game.Inventory.made, 0, "SceneLib's statics wait for first use, as in AS3: there's no game yet");
+		new game.CoC();
+		assert.equal(game.SceneLib.inventory.saves.slot, 1, "on first use, after the game started, they run");
+		assert.equal(game.Inventory.made, 1);
+		assert.equal(new game.Bazaar().where(), "camp", "a scene reaches another through SceneLib");
+	}
+	finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("the entry point has to load all.ts first: entering through a base class's own file fails", async () => {
+	const dir = writeConverted();
+	try {
+		// BaseContent.ts imports all.ts, which then loads Camp while BaseContent is still waiting on its imports.
+		await assert.rejects(load(dir, "classes/BaseContent.ts"), /Cannot access 'BaseContent' before initialization/);
+	}
+	finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

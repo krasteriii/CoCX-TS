@@ -210,10 +210,236 @@ export class Corpus {
 		}
 		return seen;
 	}
+
+	// ---- Load order ----
+
+	private exportNames: Map<Def, string> | undefined;
+
+	/** A definition's name in all.ts: its own, or, for the few names several definitions share, a unique alias. */
+	exportName(def: Def): string {
+		if (!this.exportNames) {
+			const count = new Map<string, number>();
+			for (const d of this.defs.values()) count.set(d.name, (count.get(d.name) ?? 0) + 1);
+			this.exportNames = new Map([...this.defs.values()].map((d) => [d, count.get(d.name)! > 1 ? `${d.name}$${d.fqn.split(".").slice(0, -1).join("_")}` : d.name]));
+		}
+		return this.exportNames.get(def) ?? def.name;
+	}
+
+	private firstUse = new Map<ClassInfo, boolean>();
+
+	/**
+	 * Whether a class's statics must wait for the class's first use, as AS3
+	 * runs them, rather than run at load time: true when its static
+	 * initializers read game state (the CoC instance), which doesn't exist
+	 * until the game has started.
+	 */
+	initializesOnFirstUse(cls: ClassInfo): boolean {
+		let result = this.firstUse.get(cls);
+		if (result !== undefined) return result;
+		result = false;
+		for (const init of staticInitializers(cls.decl)) {
+			// Functions written inside an initializer run later, when called, so their CoC uses don't count.
+			forEachLoadTimeNode(init, (n) => {
+				if (n.kind === "Ident" && this.resolve(n.name, cls.file)?.fqn === GAME_STATE && cls.fqn !== GAME_STATE) result = true;
+			});
+		}
+		this.firstUse.set(cls, result);
+		return result;
+	}
+
+	/**
+	 * The other files that must finish loading before `file` can: the base
+	 * classes it extends, and whatever its load-time code uses, followed into
+	 * the constructors, static methods and static getters that code calls.
+	 * Load-time code is static initializers, static statements and file-level
+	 * code, except the initializers of classes that initialize on first use.
+	 */
+	loadDependencies(file: SourceFile): Set<SourceFile> {
+		const deps = new Set<SourceFile>();
+		const work: { code: unknown; file: SourceFile; cls: ClassInfo | null }[] = [];
+		for (const item of fileItems(file)) {
+			if (item.kind !== "Class") {
+				if (item.kind === "Field") for (const d of item.decl.decls) if (d.init) work.push({ code: d.init, file, cls: null });
+				if (item.kind === "StaticInit") work.push({ code: item.stmt, file, cls: null });
+				continue;
+			}
+			const cls = this.classInfo(file, item);
+			if (!cls) continue;
+			if (!item.interface) {
+				for (const t of item.extends) {
+					const base = this.resolve(t.name, file);
+					if (base) deps.add(base.file);
+				}
+			}
+			const firstUse = this.initializesOnFirstUse(cls);
+			for (const init of staticInitializers(item)) {
+				if (firstUse && init.kind !== "StaticInit" && !isConstantInit(init)) continue;
+				work.push({ code: init, file, cls });
+			}
+		}
+		const seen = new Set<unknown>();
+		while (work.length) {
+			const { code, file: where, cls } = work.pop()!;
+			if (seen.has(code)) continue;
+			seen.add(code);
+			forEachLoadTimeNode(code, (n) => {
+				if (n.kind === "Ident") {
+					const def = this.resolve(n.name, where);
+					if (def) deps.add(def.file);
+				}
+				else if (n.kind === "New" && n.callee.kind === "Ident") {
+					// Constructing runs the constructors and instance field initializers of the class and its ancestors.
+					for (let k = this.resolveClass(n.callee.name, where); k; k = this.superclass(k)) {
+						for (const m of classMembers(k.decl)) {
+							const isStatic = (m.kind === "Method" || m.kind === "Field") && m.modifiers.some((x) => x.name === "static");
+							if (m.kind === "Method" && m.fn.name?.name === k.name && !m.fn.accessor && m.fn.body) work.push({ code: m.fn.body, file: k.file, cls: k });
+							if (m.kind === "Field" && !isStatic) for (const d of m.decl.decls) if (d.init) work.push({ code: d.init, file: k.file, cls: k });
+						}
+					}
+				}
+				else if (n.kind === "Call" || n.kind === "Member") {
+					// A static method call, a bare call to a static of the class itself, or a static getter read.
+					const target = n.kind === "Call" ? n.callee : n;
+					let owner: ClassInfo | null = null;
+					let name: string | null = null;
+					if (target.kind === "Member" && target.object.kind === "Ident") {
+						owner = this.resolveClass(target.object.name, where);
+						name = target.property.name;
+					}
+					else if (target.kind === "Ident" && cls) {
+						owner = cls;
+						name = target.name;
+					}
+					const m = owner && name ? this.findMember(owner, name) : null;
+					if (m?.static) {
+						for (const def of classMembers(m.owner.decl)) {
+							if (def.kind === "Method" && def.fn.name?.name === m.name && def.fn.body && (def.fn.accessor === "get" || (n.kind === "Call" && !def.fn.accessor))) {
+								work.push({ code: def.fn.body, file: m.owner.file, cls: m.owner });
+							}
+						}
+					}
+				}
+			});
+		}
+		deps.delete(file);
+		return deps;
+	}
+
+	/**
+	 * `files` in an order where each comes after its load dependencies, ties
+	 * broken by path so the order is stable. Every converted module imports
+	 * game classes through all.ts, which lists them in this order, so this is
+	 * the order they load in.
+	 */
+	loadOrder(files: Iterable<SourceFile>): SourceFile[] {
+		const list = [...files].sort((a, b) => a.path.localeCompare(b.path));
+		const included = new Set(list);
+		const waitingOn = new Map<SourceFile, Set<SourceFile>>();
+		const dependents = new Map<SourceFile, SourceFile[]>();
+		for (const f of list) {
+			const deps = new Set([...this.loadDependencies(f)].filter((d) => included.has(d)));
+			waitingOn.set(f, deps);
+			for (const d of deps) dependents.set(d, [...(dependents.get(d) ?? []), f]);
+		}
+		const order: SourceFile[] = [];
+		const ready = list.filter((f) => waitingOn.get(f)!.size === 0);
+		while (ready.length) {
+			const f = ready.shift()!;
+			order.push(f);
+			for (const d of dependents.get(f) ?? []) {
+				const deps = waitingOn.get(d)!;
+				deps.delete(f);
+				if (deps.size === 0) {
+					const at = ready.findIndex((r) => r.path.localeCompare(d.path) > 0);
+					ready.splice(at < 0 ? ready.length : at, 0, d);
+				}
+			}
+		}
+		if (order.length < list.length) {
+			const stuck = list.filter((f) => waitingOn.get(f)!.size > 0);
+			throw new Error(`Load-order cycle among: ${stuck.slice(0, 10).map((f) => f.path).join(", ")}${stuck.length > 10 ? ", ..." : ""}`);
+		}
+		return order;
+	}
+
+	private classInfo(file: SourceFile, decl: A.ClassDecl): ClassInfo | null {
+		const def = file.privateDefs.get(decl.name.name) ?? this.defs.get(file.pkg ? `${file.pkg}.${decl.name.name}` : decl.name.name);
+		return def?.kind === "class" ? def : null;
+	}
 }
+
+/** The class whose instance holds the game's state, which doesn't exist until the game starts. */
+const GAME_STATE = "classes.CoC";
 
 /** The game's entry point: the document class upstream's build compiles. */
 export const ENTRY_POINT = "classes/CoC.as";
+
+/**
+ * A static initializer that can't have side effects or read anything: only
+ * literals and operators over them. Anything else may call into other
+ * classes, so its timing matters.
+ */
+export function isConstantInit(e: A.Expr): boolean {
+	switch (e.kind) {
+		case "Literal":
+			return true;
+		case "Unary":
+			return isConstantInit(e.arg);
+		case "Binary":
+			return isConstantInit(e.left) && isConstantInit(e.right);
+		case "Paren":
+			return isConstantInit(e.expr);
+		case "Cond":
+			return isConstantInit(e.test) && isConstantInit(e.then) && isConstantInit(e.else);
+		case "Array":
+			return e.elements.every((x) => !x || isConstantInit(x));
+		case "Object":
+			return e.props.every((p) => isConstantInit(p.value));
+		default:
+			return false;
+	}
+}
+
+/** A class's members, with CONFIG:: blocks flattened. */
+function classMembers(decl: A.ClassDecl): A.Definition[] {
+	const out: A.Definition[] = [];
+	const add = (ms: A.Definition[]): void => {
+		for (const m of ms) {
+			if (m.kind === "ConfigMembers") add(m.members);
+			else out.push(m);
+		}
+	};
+	add(decl.members);
+	return out;
+}
+
+/** A class's static field initializers and static statements, in declaration order. */
+function staticInitializers(decl: A.ClassDecl): (A.Expr | A.StaticInit)[] {
+	const out: (A.Expr | A.StaticInit)[] = [];
+	for (const m of classMembers(decl)) {
+		if (m.kind === "Field" && m.modifiers.some((x) => x.name === "static")) for (const d of m.decl.decls) if (d.init) out.push(d.init);
+		if (m.kind === "StaticInit") out.push(m);
+	}
+	return out;
+}
+
+/** The definitions in a file, inside and outside its package block. */
+function fileItems(file: SourceFile): A.Definition[] {
+	return file.program.items.flatMap((item) => (item.kind === "Package" ? item.body : [item]));
+}
+
+/** Like forEachNode, but skipping function bodies, which don't run when the code around them does. */
+function forEachLoadTimeNode(node: unknown, visit: (n: any) => void): void {
+	if (Array.isArray(node)) {
+		for (const child of node) forEachLoadTimeNode(child, visit);
+		return;
+	}
+	if (!node || typeof node !== "object") return;
+	const n = node as { kind?: string };
+	if (n.kind === "Function" || n.kind === "FunctionDecl") return;
+	visit(n);
+	for (const value of Object.values(n)) if (value && typeof value === "object") forEachLoadTimeNode(value, visit);
+}
 
 /** Call `visit` on every object in the syntax tree below `node`, typed loosely since it sees every node kind. */
 function forEachNode(node: unknown, visit: (n: any) => void): void {
