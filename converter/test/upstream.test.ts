@@ -10,6 +10,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { ENTRY_POINT, loadUpstream, type Corpus } from "../corpus.ts";
 import { convertFile } from "../emit.ts";
 import { tokenize } from "../lexer.ts";
+import { XML } from "../../src/as3/xml.ts";
 
 const upstream = process.env.COCX_UPSTREAM;
 const skip = !upstream && "set COCX_UPSTREAM to an upstream CoCX checkout";
@@ -164,6 +165,33 @@ test("class names convert, so saves find NPCs by the AS3 name a Flash save store
 	assert.deepEqual(left, []);
 	const celess = convertFile(corpus(), corpus().files.get("classes/Scenes/NPCs/CelessScene.as")!).code;
 	assert.ok(celess.includes(`static { registerClass(CelessScene, "classes.Scenes.NPCs::CelessScene"); }`));
+});
+
+test("every E4X expression the game uses converts, and the XML files it loads parse", { skip }, () => {
+	const left: string[] = [];
+	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
+		if (!/\bXML|\.@|\w\.\.[\w*@]/.test(file.src)) continue;
+		for (const d of convertFile(corpus(), file).diagnostics) if (/E4X|XML/.test(d.message)) left.push(`${file.path}:${d.line} ${d.message}`);
+	}
+	assert.deepEqual(left, []);
+	// CI checks out only classes/, so the files are read from git, which fetches them on demand.
+	const read = (path: string): string => execFileSync("git", ["-C", upstream!, "show", `HEAD:${path}`], { encoding: "utf8", maxBuffer: 16 << 20 });
+	const model = XML.from(read("res/model.xml"));
+	assert.equal(String(model.attribute("width")), "200", "CharView's model");
+	assert.equal(model.descendants("cell").length(), 1698);
+	assert.equal(XML.from(read("res/icons.xml")).child("aliases").child("alias").length(), 73, "IconLib's icons");
+	assert.equal(XML.from(read("img/images.xml")).child("ImageList").child("ImageSet").length(), 571, "ImageManager's list");
+	// IncludeStmt turns ignoreWhitespace off before it parses a story file.
+	XML.ignoreWhitespace = false;
+	try {
+		assert.equal(String(XML.from(read("content/coc.xml")).elements().get(0)!.attribute("path")), "coc/NPC/teladreshops.xml");
+		const shops = XML.from(read("content/coc/NPC/teladreshops.xml"));
+		assert.equal(String(shops.attribute("name")), "teladreshops");
+		assert.equal(shops.elements().length(), 4);
+	}
+	finally {
+		XML.ignoreWhitespace = true;
+	}
 });
 
 test("converted Bazaar.as matches the hand port", { skip }, () => {

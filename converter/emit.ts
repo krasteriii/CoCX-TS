@@ -29,13 +29,28 @@ const HELPERS = new Map([
 	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
 	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", BUILTINS],
 	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS],
-	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"],
+	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
 export const LOAD_ORDER_MODULE = "all.ts";
 /** AS3 names the converter maps to a helper of the same name. */
-const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName"]);
+const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "XML", "XMLList"]);
+
+/**
+ * The E4X methods of XML and XMLList (src/as3/xml.ts), by the type they return.
+ * On a value typed XML or XMLList, any other name is its children: `x.item` is `x.child("item")`.
+ */
+const E4X_METHODS = new Map([
+	["attribute", "XMLList"], ["attributes", "XMLList"], ["child", "XMLList"], ["children", "XMLList"], ["elements", "XMLList"],
+	["descendants", "XMLList"], ["text", "XMLList"], ["parent", "XML"], ["copy", "XML"], ["localName", "String"], ["name", "String"],
+	["nodeKind", "String"], ["toString", "String"], ["toXMLString", "String"], ["length", "int"], ["contains", "Boolean"],
+	["hasSimpleContent", "Boolean"],
+]);
+
+function isE4X(t: Ty): boolean {
+	return t === "XML" || t === "XMLList";
+}
 
 /** Fine as AS3 variable names, but not as JavaScript strict-mode bindings. They get a trailing "_". */
 const STRICT_RESERVED = new Set(["let", "yield", "await", "enum", "implements", "package", "private", "protected", "public", "static", "interface"]);
@@ -78,7 +93,7 @@ const TYPE_NAMES = new Map([
 	["RegExp", "RegExp"], ["Error", "Error"], ["Dictionary", "Map<any, any>"],
 ]);
 
-const BUILTIN_TYPES = new Set(["int", "uint", "Number", "Boolean", "String", "Object", "Array", "Function", "Class", "*", "void", "Date", "RegExp", "Error", "Dictionary"]);
+const BUILTIN_TYPES = new Set(["int", "uint", "Number", "Boolean", "String", "Object", "Array", "Function", "Class", "*", "void", "Date", "RegExp", "Error", "Dictionary", "XML", "XMLList"]);
 
 /** Utils functions that list an object's entries with for-in and o[k], and the Map method that lists a Dictionary's. */
 const UTILS_FILE = "classes/internals/Utils.as";
@@ -302,14 +317,10 @@ class Emitter {
 	// ---- Types ----
 
 	private mapType(t: A.TypeRef): string {
-		if (t.name === "int" || t.name === "uint") return this.useHelper(t.name, "type");
+		if (t.name === "int" || t.name === "uint" || t.name === "XML" || t.name === "XMLList") return this.useHelper(t.name, "type");
 		const builtin = TYPE_NAMES.get(t.name);
 		if (builtin) return builtin;
 		if (t.name === "Vector" || t.name === "__AS3__.vec.Vector") return `${t.args[0] ? this.mapType(t.args[0]) : "any"}[]`;
-		if (t.name === "XML" || t.name === "XMLList") {
-			this.diag(t.start, `E4X type "${t.name}" is not converted yet`);
-			return "any";
-		}
 		const def = this.corpus.resolve(t.name, this.file);
 		if (def?.kind === "class") {
 			this.useDef(def, "type");
@@ -912,13 +923,16 @@ class Emitter {
 				return;
 			case "Unary":
 			case "Update":
+				if (e.kind === "Update" || e.op === "delete") this.xmlWrite(e.arg, ctx);
 				if (!this.dictionaryWrite(e, ctx, false)) this.operand(e.arg, ctx);
 				return;
 			case "Binary":
 				if (e.op === "is" || e.op === "as") this.isAs(e, ctx);
+				else if ((e.op === "==" || e.op === "!=") && (this.isXml(e.left, ctx) || this.isXml(e.right, ctx))) this.e4xEquals(e, ctx);
 				else {
 					this.operand(e.left, ctx);
 					this.operand(e.right, ctx);
+					if (e.op === "+" && this.isXml(e.left, ctx) && this.isXml(e.right, ctx)) this.diag(e.start, "Adding two XML values, which makes an XMLList in AS3, is not converted yet");
 					if (e.op === "in" && this.isDictionary(e.right, ctx)) {
 						const key = this.edits.take(this.src, e.left.start, e.left.end);
 						const dict = this.edits.take(this.src, e.right.start, e.right.end);
@@ -927,6 +941,7 @@ class Emitter {
 				}
 				return;
 			case "Assign":
+				this.xmlWrite(e.left, ctx);
 				if (!this.dictionaryWrite(e, ctx, false)) this.assign(e, ctx);
 				return;
 			case "Cond":
@@ -948,14 +963,18 @@ class Emitter {
 				return;
 			case "Member":
 				this.operand(e.object, ctx);
-				if (e.op !== ".") this.diag(e.start, "E4X expressions are not converted yet");
+				if (e.op !== "." || e.property.name === "*" || this.isXml(e.object, ctx)) this.e4xMember(e);
 				// AS3 reads `d.name` as the entry "name", as it does `d["name"]`. Writes and calls are handled before this.
 				else if (this.isDictionary(e.object, ctx)) this.edits.replace(e.object.end, e.end, `.get(${JSON.stringify(e.property.name)})`);
 				return;
 			case "Index":
 				this.operand(e.object, ctx);
 				this.expr(e.index, ctx);
-				if (e.attribute) this.diag(e.start, "E4X expressions are not converted yet");
+				// `x.@[k]` is `x.attribute(k)`, and on XML `x[k]` is the k-th item or the children named k.
+				if (e.attribute || this.isXml(e.object, ctx)) {
+					this.edits.replace(e.object.end, e.index.start, e.attribute ? ".attribute(" : ".get(");
+					this.edits.replace(e.index.end, e.end, ")");
+				}
 				else if (this.isDictionary(e.object, ctx)) {
 					this.edits.replace(e.object.end, e.index.start, ".get(");
 					this.edits.replace(e.index.end, e.end, ")");
@@ -1100,10 +1119,20 @@ class Emitter {
 		}
 		// AS3 finds Object's own methods, such as hasOwnProperty, unless the Dictionary has an entry of that name.
 		if (e.callee.kind === "Member" && e.callee.op === "." && this.isDictionary(e.callee.object, ctx)) this.diag(e.start, "Method call on a Dictionary is not converted yet");
-		this.expr(e.callee, ctx);
+		if (e.callee.kind === "Member" && e.callee.op === "." && this.isXml(e.callee.object, ctx)) {
+			// `x.text()` calls XML's method, where `x.text` would be the children named "text".
+			this.operand(e.callee.object, ctx);
+			if (!E4X_METHODS.has(e.callee.property.name)) this.diag(e.callee.property.start, `E4X method "${e.callee.property.name}" is not converted yet`);
+		}
+		else this.expr(e.callee, ctx);
+		// AS3's conversion function XML(value).
+		if (e.callee.kind === "Ident" && e.callee.name === "XML" && !this.lookup(ctx, "XML")) this.edits.insert(e.callee.end, ".from");
 		for (const a of e.args) this.expr(a, ctx);
-		if (!target) return;
-		e.args.forEach((arg, i) => {
+		if (target) this.coerceArgs(e.args, target, ctx);
+	}
+
+	private coerceArgs(args: A.Expr[], target: { fn: A.FunctionNode; file: SourceFile }, ctx: Ctx): void {
+		args.forEach((arg, i) => {
 			const p = target.fn.params[i];
 			if (p && !p.rest) this.coerce(arg, this.resolveTy(p.type, target.file), ctx);
 		});
@@ -1131,17 +1160,69 @@ class Emitter {
 		}
 		this.expr(e.callee, ctx);
 		for (const a of e.args ?? []) this.expr(a, ctx);
+		const cls = e.callee.kind === "Ident" && !this.lookup(ctx, e.callee.name) ? this.corpus.resolveClass(e.callee.name, this.file) : null;
+		const ctor = cls?.decl.members.find((m): m is A.MethodDef => m.kind === "Method" && m.fn.name?.name === cls.name && !m.fn.accessor);
+		if (ctor && e.args) this.coerceArgs(e.args, { fn: ctor.fn, file: cls!.file }, ctx);
 	}
 
-	/** Wrap `e` in int() or uint() if storing it into a slot of type `slot` needs it. */
+	/** Wrap `e` in the conversion AS3 does silently when storing it into a slot of type `slot`. */
 	private coerce(e: A.Expr, slot: Ty, ctx: Ctx): void {
 		// Code reading the slot may index it as an object, with for-in and o[k], which a Map doesn't answer to.
 		if (slot !== "Dictionary" && this.isDictionary(e, ctx)) {
 			this.diag(e.start, `Dictionary stored as "${typeof slot === "string" ? slot : slot?.name ?? "*"}" is not converted yet`);
 		}
-		if (!needsIntCoercion(slot, this.typeOf(e, ctx))) return;
+		const value = this.typeOf(e, ctx);
+		let wrap: string | null = null;
+		if (needsIntCoercion(slot, value)) wrap = this.useHelper(slot as string);
+		// shortcut: String(x) turns a null XML into "null", where AS3 stores null; upstream stores only attributes and text, which are never null.
+		else if ((slot === "String" || slot === "Number" || slot === "Boolean") && this.mayBeXml(e, ctx)) wrap = slot;
+		// A one-item XMLList stored as XML is its item; AS3 throws for any other length, as XML.from does.
+		else if (slot === "XML" && value === "XMLList") wrap = `${this.useHelper("XML")}.from`;
+		if (!wrap) return;
 		const inner = this.edits.take(this.src, e.start, e.end);
-		this.edits.replace(e.start, e.end, `${this.useHelper(slot as string)}(${inner})`);
+		this.edits.replace(e.start, e.end, `${wrap}(${inner})`);
+	}
+
+	private isXml(e: A.Expr, ctx: Ctx): boolean {
+		return isE4X(this.typeOf(e, ctx));
+	}
+
+	/** Whether `e` may give an XML value, as `x.@a || ""` does. */
+	private mayBeXml(e: A.Expr, ctx: Ctx): boolean {
+		if (e.kind === "Paren") return this.mayBeXml(e.expr, ctx);
+		if (e.kind === "Binary" && (e.op === "||" || e.op === "&&")) return this.mayBeXml(e.left, ctx) || this.mayBeXml(e.right, ctx);
+		if (e.kind === "Cond") return this.mayBeXml(e.then, ctx) || this.mayBeXml(e.else, ctx);
+		return this.isXml(e, ctx);
+	}
+
+	/** `x.@a`, `x..a`, `x.*` and, on a value typed XML or XMLList, `x.a`, as calls to the methods AS3 says they are. */
+	private e4xMember(e: A.Member): void {
+		const name = e.property.name;
+		const arg = name === "*" ? "" : JSON.stringify(name);
+		const method = e.op === ".@" ? (arg ? "attribute" : "attributes") : e.op === ".." ? "descendants" : e.op === "." ? (arg ? "child" : "children") : null;
+		if (method) this.edits.replace(e.object.end, e.end, `.${method}(${arg})`);
+		else this.diag(e.start, "E4X expressions are not converted yet");
+	}
+
+	/** AS3 can write to XML, as in `x.@id = 2`, but the runtime only reads it, so writes are reported. Upstream has none. */
+	private xmlWrite(target: A.Expr, ctx: Ctx): void {
+		const isXml = target.kind === "Member" ? target.op !== "." || target.property.name === "*" || this.isXml(target.object, ctx)
+			: target.kind === "Index" && (target.attribute || this.isXml(target.object, ctx));
+		if (isXml) this.diag(target.start, "Writing to XML is not converted yet");
+	}
+
+	/** AS3 compares XML by content, not identity: `x == y` becomes `x.equals(y)`. */
+	private e4xEquals(e: A.Binary, ctx: Ctx): void {
+		this.operand(e.left, ctx);
+		this.operand(e.right, ctx);
+		// Swapping the operands would change the order they run in.
+		if (!this.isXml(e.left, ctx)) {
+			this.diag(e.start, "Comparing with XML on the right is not converted yet");
+			return;
+		}
+		const left = this.edits.take(this.src, e.left.start, e.left.end);
+		const right = this.edits.take(this.src, e.right.start, e.right.end);
+		this.edits.replace(e.start, e.end, `${e.op === "!=" ? "!" : ""}${isAtomic(e.left) ? left : `(${left})`}.equals(${right})`);
 	}
 
 	// ---- Static types, as far as declarations tell them ----
@@ -1153,7 +1234,8 @@ class Emitter {
 		return this.resolveTy(m.type, m.owner.file);
 	}
 
-	private calleeFunction(callee: A.Expr, ctx: Ctx): { fn: A.FunctionNode; file: SourceFile } | null {
+	/** `objTy` is the type of the callee's object, when the caller already has it. */
+	private calleeFunction(callee: A.Expr, ctx: Ctx, objTy?: Ty): { fn: A.FunctionNode; file: SourceFile } | null {
 		let cls: ClassInfo | null = null;
 		let name: string;
 		if (callee.kind === "Ident") {
@@ -1162,7 +1244,7 @@ class Emitter {
 			name = callee.name;
 		}
 		else if (callee.kind === "Member" && callee.op === ".") {
-			const objTy = this.typeOf(callee.object, ctx, true);
+			if (objTy === undefined) objTy = this.typeOf(callee.object, ctx, true);
 			cls = typeof objTy === "object" ? objTy : null;
 			name = callee.property.name;
 		}
@@ -1194,21 +1276,33 @@ class Emitter {
 				return null;
 			}
 			case "Member": {
-				if (e.op !== ".") return null;
+				if (e.op !== "." || e.property.name === "*") return "XMLList";
 				const obj = this.typeOf(e.object, ctx, true);
+				if (isE4X(obj)) return "XMLList";
 				return typeof obj === "object" && obj ? this.memberTy(obj, e.property.name) : null;
+			}
+			case "Index": {
+				if (e.attribute) return "XMLList";
+				if (!this.isXml(e.object, ctx)) return null;
+				// A number picks one item; a name, the children of that name.
+				const key = this.typeOf(e.index, ctx);
+				return key === "int" || key === "uint" || key === "Number" ? "XML" : key === "String" ? "XMLList" : null;
 			}
 			case "Call": {
 				if (e.callee.kind === "Ident" && !this.lookup(ctx, e.callee.name)) {
-					if (["int", "uint", "Number", "String", "Boolean"].includes(e.callee.name)) return e.callee.name;
+					if (["int", "uint", "Number", "String", "Boolean", "XML"].includes(e.callee.name)) return e.callee.name;
 				}
 				if (e.callee.kind === "Member" && e.callee.object.kind === "Ident" && e.callee.object.name === "Math") return "Number";
-				const target = this.calleeFunction(e.callee, ctx);
+				// Typed once and passed on: typing it twice per call doubles the work at each link of a call chain.
+				const objTy = e.callee.kind === "Member" && e.callee.op === "." ? this.typeOf(e.callee.object, ctx, true) : undefined;
+				if (objTy !== undefined && isE4X(objTy)) return E4X_METHODS.get((e.callee as A.Member).property.name) ?? null;
+				const target = this.calleeFunction(e.callee, ctx, objTy);
 				return target ? this.resolveTy(target.fn.returnType, target.file) : null;
 			}
 			case "New":
 				if (e.callee.kind !== "Ident") return null;
-				return e.callee.name === "Dictionary" ? "Dictionary" : this.corpus.resolveClass(e.callee.name, this.file);
+				if (e.callee.name === "Dictionary" || e.callee.name === "XML") return e.callee.name;
+				return this.corpus.resolveClass(e.callee.name, this.file);
 			case "Unary":
 				if (e.op === "!" || e.op === "delete") return "Boolean";
 				if (e.op === "~") return "int";

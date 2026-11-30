@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
 import { Corpus } from "../corpus.ts";
 import { convertFile, type Converted } from "../emit.ts";
+import { XML } from "../../src/as3/xml.ts";
 
 // Named BaseContent, the class whose statics also get instance versions.
 const BASE = `package classes {
@@ -493,6 +494,111 @@ test("a Dictionary becomes a Map, which looks keys up by identity as AS3 does", 
 	const d = new Map([["gone", 1]]);
 	assert.equal(lib.named(d), 0);
 	assert.deepEqual([...d], [["size", 3]]);
+});
+
+test("E4X becomes calls to the XML runtime, with AS3's conversions on storing", async () => {
+	// The shapes of upstream's CharView.as, IconLib.as and StoryCompiler.as.
+	const sources: [string, string][] = [["coc/view/Model.as", `package coc.view {
+	public class Model {
+		public var name:String;
+		public var size:int;
+		public var colors:Object = {};
+		public var layers:Array = [];
+
+		public function Model(name:String) {
+			this.name = name;
+		}
+
+		public static function load(text:String):Model {
+			var xml:XML = XML(text);
+			var m:Model = new Model(xml.@name);
+			m.size = xml.@size || 0;
+			for each (var color:XML in xml.palette.color) m.colors[color.@name] = color.text().toString();
+			for each (var layer:XML in xml..layer) m.layers.push(String(layer.@name));
+			return m;
+		}
+
+		public static function first(xml:XML, tag:String):XML {
+			return xml[tag][0];
+		}
+
+		public static function isFirstText(x:XML):Boolean {
+			var texts:XMLList = x.parent().text();
+			return x == texts[0];
+		}
+
+		public static function required(x:XML):Boolean {
+			return x.@required != "false";
+		}
+
+		public static function prefix(x:XML):String {
+			return x.@prefix || "";
+		}
+
+		public static function all(xml:XML):XMLList {
+			return xml.*;
+		}
+
+		public static function only(list:XMLList):XML {
+			return list;
+		}
+	}
+}`], ["coc/view/Unconverted.as", `package coc.view {
+	public class Unconverted {
+		public static function forms(xml:XML):void {
+			trace(xml..@id);
+			trace(xml.(@id == 1));
+			trace("a" == xml.@a);
+			trace(xml.a + xml.b);
+			xml.frobnicate();
+			xml.@id = 2;
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const model = convertFile(corpus, corpus.files.get("coc/view/Model.as")!);
+	has(`import { XML, type XMLList } from "../../as3/xml.ts";`, model);
+	has("var xml:XML = XML.from(text);", model);
+	has(`var m:Model = new Model(String(xml.attribute("name")));`, model);
+	has(`m.size = int(xml.attribute("size") || 0);`, model);
+	has(`for (var color of eachValue<XML>(xml.child("palette").child("color"))) m.colors[color.attribute("name")] = color.text().toString();`, model);
+	has(`for (var layer of eachValue<XML>(xml.descendants("layer"))) m.layers.push(String(layer.attribute("name")));`, model);
+	has("return xml.get(tag).get(0);", model);
+	has("return x.equals(texts.get(0));", model);
+	has(`return !x.attribute("required").equals("false");`, model);
+	has(`return String(x.attribute("prefix") || "");`, model);
+	has("return xml.children();", model);
+	has("return XML.from(list);", model);
+	assert.deepEqual(model.diagnostics, []);
+	// Forms upstream doesn't use stay reported.
+	const unconverted = convertFile(corpus, corpus.files.get("coc/view/Unconverted.as")!);
+	assert.deepEqual(unconverted.diagnostics.map((d) => [d.line, d.message]), [
+		[4, "E4X expressions are not converted yet"],
+		[5, "E4X expressions are not converted yet"],
+		[6, "Comparing with XML on the right is not converted yet"],
+		[7, "Adding two XML values, which makes an XMLList in AS3, is not converted yet"],
+		[8, 'E4X method "frobnicate" is not converted yet'],
+		[9, "Writing to XML is not converted yet"],
+	]);
+
+	const js = stripTypeScriptTypes(model.code).replaceAll(`"../../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Model } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	const m = Model.load(`<model name="body" size="12"><palette><color name="skin">#fc9</color></palette>
+		<layers><group><layer name="arm"/></group><layer name="leg"/></layers></model>`);
+	assert.equal(m.name, "body", "stored as a string, as AS3 converts it");
+	assert.equal(m.size, 12);
+	assert.deepEqual(m.colors, { skin: "#fc9" });
+	assert.deepEqual(m.layers, ["arm", "leg"]);
+	assert.equal(Model.load("<model/>").size, 0);
+	const xml = XML.from("<p>a<b/>a</p>");
+	assert.equal(Model.first(xml, "b").localName(), "b");
+	assert.ok([...xml.text()].every((t) => Model.isFirstText(t)), "AS3 compares text nodes by their text");
+	assert.equal(Model.required(XML.from("<include required='false'/>")), false);
+	assert.equal(Model.required(XML.from("<include/>")), true);
+	assert.equal(Model.prefix(XML.from("<file prefix='p'/>")), "p");
+	assert.equal(Model.prefix(XML.from("<file/>")), "");
+	assert.equal(Model.all(xml).length(), 3);
+	assert.equal(Model.only(xml.elements()).localName(), "b");
 });
 
 test("names it can't resolve are reported with their position", () => {

@@ -8,6 +8,7 @@
  * its AS3 name, for `getQualifiedClassName` and `getDefinitionByName`.
  */
 import { int, uint } from "./coerce.ts";
+import { XML, XMLList } from "./xml.ts";
 
 /**
  * AS3 conditional-compilation flags. Upstream's build sets them per target
@@ -131,12 +132,14 @@ export function asType(value: unknown, type: unknown): unknown {
 
 /**
  * What `for each (v in collection)` visits: an array's elements, a Map's
- * values, or an object's own enumerable property values. Null and
- * undefined visit nothing, as in AS3.
+ * values, an XMLList's items, an XML node itself, or an object's own
+ * enumerable property values. Null and undefined visit nothing, as in AS3.
  */
 export function eachValue<T = any>(collection: unknown): Iterable<T> {
 	if (collection === null || collection === undefined) return [];
 	if (Array.isArray(collection)) return collection;
 	if (collection instanceof Map) return collection.values();
+	if (collection instanceof XMLList) return collection as Iterable<T>;
+	if (collection instanceof XML) return [collection as T];
 	return Object.values(collection as object);
 }

@@ -6,6 +6,7 @@ import { int, uint } from "../src/as3/coerce.ts";
 import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
 import { rand, random, seedRandom } from "../src/as3/random.ts";
+import { XML, type XMLList } from "../src/as3/xml.ts";
 import { BaseContent } from "../src/classes/BaseContent.ts";
 
 test("int() truncates like assigning to an AS3 :int", () => {
@@ -146,6 +147,90 @@ test("eachValue visits what AS3 for each visits", () => {
 	assert.deepEqual([...eachValue({ a: 1, b: 2 })], [1, 2]);
 	assert.deepEqual([...eachValue(new Map([["k", 3]]))], [3]);
 	assert.deepEqual([...eachValue(null)], [], "for each over null runs zero times");
+	const xml = XML.from("<a><b/><c/></a>");
+	assert.deepEqual([...eachValue(xml.children())].map((x) => x.localName()), ["b", "c"]);
+	assert.deepEqual([...eachValue(xml)], [xml], "an XML node is a list of itself");
+});
+
+// The shapes of upstream's res/model.xml and the xxc story files.
+const MODEL = `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE model [
+	<!ELEMENT model (palette|layers)*>
+	<!ATTLIST model name CDATA #REQUIRED>
+]>
+<model name="body" width="200" xmlns="xxc-story">
+	<!-- skin tones -->
+	<palette name="skin">
+		<color name="light">#ffe0c0</color>
+		<color name="dark"> #604030 &amp; &#x41;&#66; </color>
+	</palette>
+	<layers><group><layer name="arm"/></group><layer name="leg"/></layers>
+	<text><![CDATA[ <kept> ]]></text>
+</model>`;
+
+test("XML parses markup and reads it the way E4X does", () => {
+	const model = XML.from(MODEL);
+	assert.equal(model.localName(), "model");
+	assert.equal(model.nodeKind(), "element");
+	assert.deepEqual([...model.attributes()].map((a) => a.localName()), ["name", "width"], "xmlns declares a namespace; it is not an attribute");
+	assert.deepEqual([...model.children()].map((x) => x.localName()), ["palette", "layers", "text"], "no comments, and no whitespace text by default");
+	const colors = model.child("palette").child("color");
+	assert.equal(colors.length(), 2);
+	assert.equal(colors.get(1)!.toString(), "#604030 & AB", "text is trimmed and its references decoded");
+	assert.equal(model.descendants("text").toString(), " <kept> ", "CDATA is text, kept as written");
+	assert.deepEqual([...model.descendants("layer").attribute("name")].map(String), ["arm", "leg"], "descendants come in document order");
+	assert.equal((model.get("palette") as XMLList).length(), 1, "x[name] is the children of that name");
+	assert.equal(model.get(0), model, "x[0] on one node is the node");
+	assert.equal(model.get(1), undefined);
+	assert.equal((model.get("@width") as XMLList).toString(), "200");
+	assert.equal(colors.get(0)!.parent(), model.child("palette").get(0));
+	assert.equal(colors.text().length(), 2);
+	// An attribute reads as its value wherever AS3 turns it into a string or number.
+	const width = model.attribute("width");
+	assert.equal("w" + width, "w200");
+	assert.equal(int(width as unknown as number), 200);
+	assert.equal(parseInt(width as unknown as string), 200);
+	assert.equal(({ "200": "found" } as Record<string, string>)[width as unknown as string], "found");
+	assert.equal(model.attribute("missing").toString(), "");
+	// Complex content gives markup.
+	assert.equal(model.child("layers").toString(), `<layers><group><layer name="arm"/></group><layer name="leg"/></layers>`);
+});
+
+test("XML compares by content and converts the way AS3's XML() does", () => {
+	const p = XML.from("<p>a<b/>a</p>");
+	const [first, , last] = p.children();
+	assert.ok(first.equals(last), "two text nodes with the same text are equal in AS3");
+	assert.ok(p.text().get(0)!.equals(first));
+	assert.ok(XML.from("<x id='1'><y/></x>").equals(XML.from(`<x id="1"><y/></x>`)), "elements compare by name, attributes and children");
+	assert.ok(!XML.from("<x id='1'/>").equals(XML.from("<x id='2'/>")));
+	const attr = XML.from("<i required='false'/>").attribute("required");
+	assert.ok(attr.equals("false"));
+	assert.ok(!attr.equals("true"));
+	const none = XML.from("<i/>").attribute("required");
+	assert.ok(none.equals(undefined) && none.equals(null), "an empty list equals undefined");
+	assert.ok(!none.equals(""), "but not an empty string");
+	assert.ok(attr.contains("false"));
+	// XML(value) and new XML(value).
+	const only = p.elements();
+	assert.equal(XML.from(only), only.get(0), "a one-item list converts to its item");
+	assert.throws(() => XML.from(p.children()), TypeError, "a longer list doesn't convert");
+	assert.throws(() => XML.from("<a/><b/>"), TypeError, "nor does markup with two roots");
+	assert.throws(() => XML.from("<a><b></a>"), TypeError, "nor malformed markup");
+	assert.equal(XML.from("").nodeKind(), "text");
+	const copy = new XML(p);
+	assert.ok(copy.equals(p) && copy !== p && copy.parent() === undefined, "new XML(x) copies x");
+	assert.equal(copy.children().get(0)!.parent(), copy);
+});
+
+test("with ignoreWhitespace off, as IncludeStmt sets it for story files, text keeps its whitespace", () => {
+	XML.ignoreWhitespace = false;
+	try {
+		const story = XML.from(`<?xml version="1.0"?>\n<story>\n\t<b>x</b> said  \n</story>\n`);
+		assert.deepEqual([...story.children()].map(String), ["\n\t", "x", " said  \n"]);
+	}
+	finally {
+		XML.ignoreWhitespace = true;
+	}
 });
 
 test("statics marked lazy run all at once, in order, on the class's first use", () => {
