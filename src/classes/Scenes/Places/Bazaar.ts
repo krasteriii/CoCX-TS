@@ -5,11 +5,13 @@
  * Written by hand, but in the shape an automated converter should produce:
  * same method names in the same order, same flag IDs, same strings, same
  * loose `==` comparisons. The only edits are the ones TypeScript forces:
- * `this.` in front of members, and types on signatures. Anything the Bazaar
- * links to that isn't ported goes to a placeholder screen.
+ * `this.` in front of members (`Utils.` for Utils's statics, such as rand),
+ * and types on signatures. Anything the Bazaar links to that isn't ported
+ * goes to a placeholder screen.
  */
 import { BaseContent } from "../../BaseContent.ts";
 import { kFLAGS } from "../../GlobalFlags/kFLAGS.ts";
+import { Utils } from "../../internals/Utils.ts";
 import { SceneLib } from "../SceneLib.ts";
 import { BazaarGatekeeper } from "./Bazaar/BazaarGatekeeper.ts";
 import { BlackCock, Benoit, Cinnabar, FapArena, Lilium, Roxanne } from "./Bazaar/notPorted.ts";
@@ -97,11 +99,11 @@ export class Bazaar extends BaseContent {
 			//Cinnabar
 			if (this.model.time.hours >= 15 && this.model.time.hours <= 20) this.addButton(5, (this.flags[kFLAGS.CINNABAR_NUMBER_ENCOUNTERS] > 0 ? "Cinnabar" : "Rat"), this.cinnabar.cinnabarAppearance(false));
 			//Griping Demons
-			if (this.flags[kFLAGS.BAZAAR_DEMONS_CONVERSATION] == 0 && this.rand(4) == 0 && demons) {
+			if (this.flags[kFLAGS.BAZAAR_DEMONS_CONVERSATION] == 0 && Utils.rand(4) == 0 && demons) {
 				this.overHearDemonsAboutSyrena();
 				return;
 			}
-			if ((this.flags[kFLAGS.BAZAAR_DEMONS_CONVERSATION] == 1 || this.flags[kFLAGS.BAZAAR_DEMONS_CONVERSATION] == 2) && demons && this.rand(10) == 0) {
+			if ((this.flags[kFLAGS.BAZAAR_DEMONS_CONVERSATION] == 1 || this.flags[kFLAGS.BAZAAR_DEMONS_CONVERSATION] == 2) && demons && Utils.rand(10) == 0) {
 				//[Repeat Variant]
 				this.outputText("\n\n<b>The familiar sounds of the two griping demons can be heard nearby.  Do you listen in again?</b>");
 				this.addButton(6, "GripingDemons", this.overHearDemonsAboutSyrena).hint("Overhear the conversation of the two griping demons.", "Griping Demons");

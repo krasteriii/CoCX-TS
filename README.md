@@ -66,7 +66,8 @@ It edits each file's original text instead of re-printing it, so comments, strin
 - `package`/`import` become ES imports generated from the names each file uses, with value and type imports kept apart.
 - Class and member declarations take TypeScript's form: modifiers in TypeScript's order, `constructor` with the `super()` call AS3 adds silently, and getters and setters.
 - AS3 types map to TypeScript ones. `int` and `uint` stay as aliases of `number`, so the intent survives.
-- `this.` is added where AS3 reaches a member without it, and `ClassName.` for a class's own statics.
+- Where AS3 reaches a member without a prefix, instance members get `this.` and statics get their class's name, as in `Utils.rand(4)`.
+- `BaseContent`'s static methods and accessors also become instance members that forward to the static. Scenes call them without a prefix about 250,000 times from instance code, which becomes `this.outputText(...)`. The static stays for the 837 uses from static code and the few `BaseContent.x` calls. Static fields stay static only, so scenes keep sharing them.
 - Values stored into `int`/`uint` variables, fields, parameters and return values are wrapped in `int()`/`uint()` unless their declared type already matches.
 - Variables without a starting value get AS3's default (`0`, `NaN`, `false` or `null`), set once per call even when declared inside a loop.
 - `is`, `as` and `for each` use small runtime helpers.
@@ -74,7 +75,6 @@ It edits each file's original text instead of re-printing it, so comments, strin
 - Smaller fixes: `Vector.<T>` becomes arrays, `CONFIG::` flags are checked at runtime, numbers like `010` become `10`, and local names that strict mode reserves get a trailing `_`.
 
 **Not done yet:**
-- **Inherited statics:** these become `this.x`, which works because the hand-written base classes expose them as instance members. Converting `BaseContent.as` itself means turning those statics into instance members.
 - **Platform code:** anything using Flash APIs, `[Embed]` assets, E4X XML, or `CONFIG::` blocks around whole definitions is reported, not converted. That's the code being rewritten by hand.
 - **Load order:** static initializers that construct objects still need explicit startup code. Otherwise ES module cycles throw "Cannot access X before initialization". See `SceneLib.ts`.
 - **Click events:** scene callbacks must never receive the click event. For example, `ExplorationEngine.done(timePassedMinutes)` would take it as its argument.

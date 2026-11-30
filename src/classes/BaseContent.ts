@@ -10,7 +10,6 @@
  *    getters and still reaches them unqualified. TypeScript can't do that, so
  *    they become instance getters with the same bodies.
  */
-import { rand } from "../as3/random.ts";
 import type { FlagDict } from "../as3/DefaultDict.ts";
 import { CoC, type GameModel } from "./CoC.ts";
 import { EngineCore, type AnyFunction, type CoCButton } from "./EngineCore.ts";
@@ -83,11 +82,6 @@ export class BaseContent {
 
 	protected doYesNo(eventYes: AnyFunction, eventNo: AnyFunction): void {
 		EngineCore.doYesNo(eventYes, eventNo);
-	}
-
-	/** AS3 inherits rand() from Utils as a static; here it's the seeded generator. */
-	protected rand(max: number): number {
-		return rand(max);
 	}
 
 	/** The prototype has no sprites. */

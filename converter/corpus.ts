@@ -46,6 +46,7 @@ export interface ClassInfo {
 export interface MemberInfo {
 	name: string;
 	static: boolean;
+	private: boolean;
 	kind: "method" | "field" | "const" | "accessor";
 	/** Field type, getter return type, or setter parameter type. */
 	type: A.TypeRef | null;
@@ -232,6 +233,7 @@ function addMembers(cls: ClassInfo, m: A.Definition): void {
 	}
 	if (m.kind !== "Method" && m.kind !== "Field") return;
 	const isStatic = m.modifiers.some((x) => x.name === "static");
+	const isPrivate = m.modifiers.some((x) => x.name === "private");
 	if (m.kind === "Method") {
 		const fn = m.fn;
 		if (!fn.name || fn.name.name === cls.name) return;
@@ -240,13 +242,13 @@ function addMembers(cls: ClassInfo, m: A.Definition): void {
 		// A getter and setter pair is one member; keep the getter's type if both exist.
 		if (existing && existing.kind === "accessor" && fn.accessor) return;
 		cls.members.set(fn.name.name, {
-			name: fn.name.name, static: isStatic, kind: fn.accessor ? "accessor" : "method", type, fn: fn.accessor ? null : fn, owner: cls,
+			name: fn.name.name, static: isStatic, private: isPrivate, kind: fn.accessor ? "accessor" : "method", type, fn: fn.accessor ? null : fn, owner: cls,
 		});
 		return;
 	}
 	const kind = m.decl.keyword.name === "const" ? "const" : "field";
 	for (const d of m.decl.decls) {
-		cls.members.set(d.name.name, { name: d.name.name, static: isStatic, kind, type: d.type, fn: null, owner: cls });
+		cls.members.set(d.name.name, { name: d.name.name, static: isStatic, private: isPrivate, kind, type: d.type, fn: null, owner: cls });
 	}
 }
 
