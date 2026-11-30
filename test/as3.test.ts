@@ -1,6 +1,7 @@
 // AS3 behaviours that JavaScript doesn't have, and the helpers that restore them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { asType, eachValue, isType } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
 import { rand, random, seedRandom } from "../src/as3/random.ts";
@@ -69,4 +70,27 @@ test("binding keeps the most-derived override and leaves getters alone", () => {
 	const instance = new Derived();
 	const detached = instance.who;
 	assert.equal(detached(), "derived");
+});
+
+test("isType and asType follow AS3's is and as, including int and uint", () => {
+	class Animal {}
+	class Cat extends Animal {}
+	const cat = new Cat();
+	assert.equal(isType(cat, Animal), true);
+	assert.equal(isType(new Animal(), Cat), false);
+	assert.equal(isType(2, int), true);
+	assert.equal(isType(2.5, int), false);
+	assert.equal(isType(2.5, Number), true);
+	assert.equal(isType(-1, uint), false);
+	assert.equal(isType("a", String), true);
+	assert.equal(isType(null, Object), false, "null is not an Object in AS3");
+	assert.equal(asType(cat, Animal), cat);
+	assert.equal(asType(new Animal(), Cat), null);
+});
+
+test("eachValue visits what AS3 for each visits", () => {
+	assert.deepEqual([...eachValue([1, 2])], [1, 2]);
+	assert.deepEqual([...eachValue({ a: 1, b: 2 })], [1, 2]);
+	assert.deepEqual([...eachValue(new Map([["k", 3]]))], [3]);
+	assert.deepEqual([...eachValue(null)], [], "for each over null runs zero times");
 });

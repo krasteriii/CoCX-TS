@@ -13,6 +13,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The AS3 sources the converter is tested against: only classes/, at a pinned upstream commit (v0.9a.1022).
+      - uses: actions/checkout@v7
+        with:
+          repository: Ormael13/CoCX
+          ref: 1785eba56dd74490aa140638840758dd54bb3d41
+          path: upstream
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: classes
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
@@ -20,3 +29,5 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+        env:
+          COCX_UPSTREAM: upstream

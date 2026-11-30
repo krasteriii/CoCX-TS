@@ -1,0 +1,1038 @@
+/**
+ * Converts one AS3 file to TypeScript by editing its original text, so
+ * comments, strings and layout come through unchanged. Constructs it can't
+ * convert yet become diagnostics; the corpus-wide count of those is the
+ * converter's progress measure.
+ */
+import { posix } from "node:path";
+import type * as A from "./ast.ts";
+import type { ClassInfo, Corpus, Def, SourceFile } from "./corpus.ts";
+import { lineCol } from "./lexer.ts";
+
+export interface Diagnostic {
+	line: number;
+	col: number;
+	message: string;
+}
+
+export interface Converted {
+	/** Output path under the TypeScript source root, such as "classes/Player.ts". */
+	path: string;
+	code: string;
+	diagnostics: Diagnostic[];
+}
+
+/** Hand-written runtime helpers, as paths under the TypeScript source root (`src/`). */
+const COERCE = "as3/coerce.ts";
+const BUILTINS = "as3/builtins.ts";
+const HELPERS = new Map([
+	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
+	["trace", BUILTINS], ["CONFIG", BUILTINS],
+]);
+/** AS3 names the converter maps to a helper of the same name. */
+const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace"]);
+
+/** Fine as AS3 variable names, but not as JavaScript strict-mode bindings. They get a trailing "_". */
+const STRICT_RESERVED = new Set(["let", "yield", "await", "enum", "implements", "package", "private", "protected", "public", "static", "interface"]);
+
+/** AS3 top-level names that mean the same thing in JavaScript. */
+const JS_GLOBALS = new Set([
+	"Math", "Number", "String", "Boolean", "Array", "Object", "Date", "RegExp", "Error", "TypeError",
+	"RangeError", "ReferenceError", "SyntaxError", "EvalError", "JSON", "isNaN", "isFinite", "parseInt",
+	"parseFloat", "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "escape",
+	"unescape", "NaN", "Infinity", "undefined", "Function",
+]);
+
+/** AS3 built-in types and their TypeScript spelling. `int` and `uint` stay as imported aliases. */
+const TYPE_NAMES = new Map([
+	["*", "any"], ["void", "void"], ["Number", "number"], ["Boolean", "boolean"], ["String", "string"],
+	["Object", "any"], ["Array", "any[]"], ["Function", "Function"], ["Class", "any"], ["Date", "Date"],
+	["RegExp", "RegExp"], ["Error", "Error"],
+]);
+
+const BUILTIN_TYPES = new Set(["int", "uint", "Number", "Boolean", "String", "Object", "Array", "Function", "Class", "*", "void", "Date", "RegExp", "Error"]);
+
+/** A resolved type: an AS3 built-in type name, a class, or unknown. */
+type Ty = string | ClassInfo | null;
+
+interface Scope {
+	vars: Map<string, A.TypeRef | null>;
+	parent: Scope | null;
+}
+
+interface Ctx {
+	cls: ClassInfo | null;
+	isStatic: boolean;
+	scope: Scope | null;
+	/** Return type of the enclosing function, for coercing `return` values. */
+	returnType: A.TypeRef | null;
+	/** Position just inside the enclosing function body's `{`, where hoisted defaults go. */
+	bodyStart: number;
+	/** Just inside the body of the method whose `this` is the instance; arrow functions share it. */
+	methodStart: number;
+	/**
+	 * Set inside a nested `function`, whose own `this` is not the instance.
+	 * Members are reached through `self`, declared at the start of the method.
+	 */
+	alias: SelfAlias | null;
+}
+
+interface SelfAlias {
+	at: number;
+	used: boolean;
+}
+
+export function convertFile(corpus: Corpus, file: SourceFile): Converted {
+	return new Emitter(corpus, file).run();
+}
+
+/**
+ * Whether a value of type `value` stored into a slot of type `slot` needs
+ * wrapping in int() or uint(). AS3 converts silently on assignment to an
+ * int-typed variable, field, parameter or return value; JavaScript doesn't.
+ */
+export function needsIntCoercion(slot: Ty, value: Ty): boolean {
+	if (slot !== "int" && slot !== "uint") return false;
+	if (value === slot) return false;
+	// shortcut: a uint above 2^31 stored in an int would wrap negative; game values never get that big. Revisit if a save editor allows it.
+	if (slot === "int" && value === "uint") return false;
+	return true;
+}
+
+function isIntTy(t: Ty): boolean {
+	return t === "int" || t === "uint";
+}
+
+interface Edit {
+	start: number;
+	end: number;
+	text: string;
+	seq: number;
+}
+
+class Edits {
+	private list: Edit[] = [];
+	private seq = 0;
+
+	replace(start: number, end: number, text: string): void {
+		this.list.push({ start, end, text, seq: this.seq++ });
+	}
+
+	insert(pos: number, text: string): void {
+		this.replace(pos, pos, text);
+	}
+
+	/** The output for src[start, end), with the edits inside that range applied and removed from the list. */
+	take(src: string, start: number, end: number): string {
+		const inside: Edit[] = [];
+		const rest: Edit[] = [];
+		for (const e of this.list) (e.start >= start && e.end <= end ? inside : rest).push(e);
+		this.list = rest;
+		return applyEdits(src, inside, start, end);
+	}
+
+	apply(src: string): string {
+		return applyEdits(src, this.list, 0, src.length);
+	}
+}
+
+function applyEdits(src: string, edits: Edit[], start: number, end: number): string {
+	// Insertions at a position go before a replacement starting there; otherwise keep the order they were made in.
+	const sorted = [...edits].sort((a, b) => a.start - b.start || (a.end - a.start === 0 ? 0 : 1) - (b.end - b.start === 0 ? 0 : 1) || a.seq - b.seq);
+	let out = "";
+	let cursor = start;
+	for (const e of sorted) {
+		if (e.start < cursor) throw new Error(`Converter bug: overlapping edits at ${e.start}`);
+		out += src.slice(cursor, e.start) + e.text;
+		cursor = e.end;
+	}
+	return out + src.slice(cursor, end);
+}
+
+/** Visit every AST node below `node`, without entering nested functions when `intoFunctions` is false. */
+function walk(node: unknown, visit: (n: any) => void, intoFunctions: boolean): void {
+	if (Array.isArray(node)) {
+		for (const child of node) walk(child, visit, intoFunctions);
+		return;
+	}
+	if (!node || typeof node !== "object") return;
+	const n = node as { kind?: string };
+	if (n.kind) visit(n);
+	if (!intoFunctions && (n.kind === "Function" || n.kind === "FunctionDecl")) return;
+	for (const value of Object.values(n)) if (value && typeof value === "object") walk(value, visit, intoFunctions);
+}
+
+class Emitter {
+	private readonly corpus: Corpus;
+	private readonly file: SourceFile;
+	private readonly src: string;
+	private readonly edits = new Edits();
+	private readonly diagnostics: Diagnostic[] = [];
+	/** Module path under src/ → imported names, each a value or type-only import. */
+	private readonly imports = new Map<string, Map<string, "value" | "type">>();
+	private readonly outPath: string;
+	private readonly aliases = new Map<number, SelfAlias>();
+
+	constructor(corpus: Corpus, file: SourceFile) {
+		this.corpus = corpus;
+		this.file = file;
+		this.src = file.src;
+		this.outPath = file.path.replace(/\.as$/, ".ts");
+	}
+
+	run(): Converted {
+		const src = this.src;
+		if (src.charCodeAt(0) === 0xfeff) this.edits.replace(0, 1, "");
+		let header: { start: number; end: number } | null = null;
+		for (const item of this.file.program.items) {
+			if (item.kind === "Package") {
+				header = { start: item.start, end: item.bodyStart + 1 };
+				this.edits.replace(item.bodyEnd, item.end, "");
+				for (const def of item.body) this.definition(def, null, true);
+			}
+			else this.definition(item, null, false);
+		}
+		for (const alias of this.aliases.values()) if (alias.used) this.edits.insert(alias.at, " const self = this;");
+		const importBlock = this.importBlock();
+		if (header) this.edits.replace(header.start, header.end, importBlock);
+		else this.edits.insert(src.charCodeAt(0) === 0xfeff ? 1 : 0, importBlock);
+		let code: string;
+		try {
+			code = this.edits.apply(src);
+		}
+		catch (error) {
+			this.diag(0, (error as Error).message);
+			code = src;
+		}
+		// A few upstream files end in a stray control character that TypeScript rejects.
+		code = code.replace(/[\u0000-\u0008\u000e-\u001f]+(\s*)$/, "$1");
+		return { path: this.outPath, code, diagnostics: this.diagnostics };
+	}
+
+	// ---- Bookkeeping ----
+
+	private diag(pos: number, message: string): void {
+		const { line, col } = lineCol(this.src, pos);
+		this.diagnostics.push({ line, col, message });
+	}
+
+	private useModule(module: string, name: string, mode: "value" | "type"): void {
+		const names = this.imports.get(module) ?? new Map<string, "value" | "type">();
+		if (names.get(name) !== "value") names.set(name, mode);
+		this.imports.set(module, names);
+	}
+
+	private useDef(def: Def, mode: "value" | "type"): void {
+		if (def.file === this.file) return;
+		this.useModule(def.file.path.replace(/\.as$/, ".ts"), def.name, mode);
+	}
+
+	private useHelper(name: string, mode: "value" | "type" = "value"): string {
+		this.useModule(HELPERS.get(name)!, name, mode);
+		return name;
+	}
+
+	private importBlock(): string {
+		const lines: string[] = [];
+		const fromDir = posix.dirname(this.outPath);
+		for (const module of [...this.imports.keys()].sort()) {
+			const names = [...this.imports.get(module)!].sort(([a], [b]) => a.localeCompare(b));
+			let rel = posix.relative(fromDir, module);
+			if (!rel.startsWith(".")) rel = "./" + rel;
+			const allTypes = names.every(([, mode]) => mode === "type");
+			const list = names.map(([name, mode]) => (mode === "type" && !allTypes ? `type ${name}` : name)).join(", ");
+			lines.push(`import ${allTypes ? "type " : ""}{ ${list} } from "${rel}";`);
+		}
+		return lines.length ? lines.join("\n") + "\n" : "";
+	}
+
+	/** Remove a whole line if `span` is the only thing on it, otherwise just the span. */
+	private removeLine(span: A.Span): void {
+		let { start, end } = span;
+		const src = this.src;
+		let s = start;
+		while (s > 0 && (src[s - 1] === " " || src[s - 1] === "\t")) s--;
+		let e = end;
+		while (e < src.length && (src[e] === " " || src[e] === "\t")) e++;
+		if ((s === 0 || src[s - 1] === "\n") && (src[e] === "\n" || src[e] === "\r" || e === src.length)) {
+			start = s;
+			end = src[e] === "\r" ? e + 2 : e + 1;
+		}
+		this.edits.replace(start, Math.min(end, src.length), "");
+	}
+
+	private skipSpace(pos: number): number {
+		while (pos < this.src.length && /\s/.test(this.src[pos])) pos++;
+		return pos;
+	}
+
+	// ---- Types ----
+
+	private mapType(t: A.TypeRef): string {
+		if (t.name === "int" || t.name === "uint") return this.useHelper(t.name, "type");
+		const builtin = TYPE_NAMES.get(t.name);
+		if (builtin) return builtin;
+		if (t.name === "Vector" || t.name === "__AS3__.vec.Vector") return `${t.args[0] ? this.mapType(t.args[0]) : "any"}[]`;
+		if (t.name === "XML" || t.name === "XMLList") {
+			this.diag(t.start, `E4X type "${t.name}" is not converted yet`);
+			return "any";
+		}
+		const def = this.corpus.resolve(t.name, this.file);
+		if (def?.kind === "class") {
+			this.useDef(def, "type");
+			return def.name;
+		}
+		this.diag(t.start, `Unknown type "${t.name}"`);
+		return "any";
+	}
+
+	private replaceType(t: A.TypeRef): void {
+		this.edits.replace(t.start, t.end, this.mapType(t));
+	}
+
+	private resolveTy(ref: A.TypeRef | null, file: SourceFile): Ty {
+		if (!ref) return null;
+		if (BUILTIN_TYPES.has(ref.name)) return ref.name;
+		return this.corpus.resolveClass(ref, file);
+	}
+
+	private defaultValue(t: A.TypeRef | null): string | null {
+		if (!t || t.name === "*") return null;
+		switch (t.name) {
+			case "int":
+			case "uint":
+				return "0";
+			case "Number":
+				return "NaN";
+			case "Boolean":
+				return "false";
+			default:
+				return "null";
+		}
+	}
+
+	// ---- Definitions ----
+
+	private definition(d: A.Definition, cls: ClassInfo | null, inPackage: boolean): void {
+		switch (d.kind) {
+			case "Import":
+			case "UseNamespace":
+				this.removeLine(d);
+				return;
+			case "ConfigMembers":
+				this.diag(d.start, `Conditional compilation block CONFIG::${d.name} is not converted yet`);
+				return;
+			case "Namespace":
+				this.diag(d.start, "Namespace declarations are not converted yet");
+				return;
+			case "Class":
+				this.classDecl(d, inPackage);
+				return;
+			case "Method":
+				if (cls) this.method(d, cls);
+				else this.packageFunction(d, inPackage);
+				return;
+			case "Field":
+				if (cls) this.field(d, cls);
+				else this.packageVar(d, inPackage);
+				return;
+			case "StaticInit":
+				this.statement(d.stmt, this.ctx(cls, true), false);
+				// Statements in an AS3 class body run once when the class loads: a TypeScript static block.
+				if (cls) this.edits.replace(d.start, d.end, `static { ${this.edits.take(this.src, d.start, d.end)} }`);
+		}
+	}
+
+	private ctx(cls: ClassInfo | null, isStatic: boolean): Ctx {
+		return { cls, isStatic, scope: null, returnType: null, bodyStart: 0, methodStart: 0, alias: null };
+	}
+
+	private attributes(d: A.Attributes): void {
+		for (const m of d.metadata) {
+			const text = this.src.slice(m.start, m.end);
+			if (text.startsWith("[Embed")) this.diag(m.start, "[Embed] assets are not converted yet");
+			this.edits.replace(m.start, m.end, `/* ${text.replaceAll("*/", "* /")} */`);
+		}
+		if (d.config) {
+			this.diag(d.config.start, `Conditional compilation CONFIG::${d.config.name} is not converted yet`);
+			this.edits.replace(d.config.start, d.config.end, `/* CONFIG::${d.config.name} */`);
+		}
+	}
+
+	/** TypeScript modifiers in the order TypeScript requires. `public`, `internal` and `final` are dropped. */
+	private modifiers(mods: A.Name[], readonly: boolean): string {
+		const names = new Set(mods.map((m) => m.name));
+		for (const m of mods) {
+			if (!["public", "private", "protected", "internal", "static", "override", "final", "native", "virtual", "dynamic"].includes(m.name)) {
+				this.diag(m.start, `Namespace modifier "${m.name}" was dropped`);
+			}
+		}
+		const out: string[] = [];
+		if (names.has("private")) out.push("private");
+		else if (names.has("protected")) out.push("protected");
+		if (names.has("static")) out.push("static");
+		if (names.has("override")) out.push("override");
+		if (readonly) out.push("readonly");
+		return out.join(" ");
+	}
+
+	private classDecl(c: A.ClassDecl, inPackage: boolean): void {
+		const info = (inPackage ? this.corpus.defs.get(this.file.pkg ? `${this.file.pkg}.${c.name.name}` : c.name.name) : this.file.privateDefs.get(c.name.name)) as ClassInfo;
+		this.attributes(c);
+		const headStart = c.modifiers[0]?.start ?? c.keyword.start;
+		this.edits.replace(headStart, c.keyword.end, `${inPackage ? "export " : ""}${c.interface ? "interface" : "class"}`);
+		for (const t of c.extends) {
+			const def = this.corpus.resolve(t.name, this.file);
+			if (def?.kind === "class") {
+				this.useDef(def, c.interface ? "type" : "value");
+				this.edits.replace(t.start, t.end, def.name);
+			}
+			else this.diag(t.start, `Unknown base class "${t.name}"`);
+		}
+		for (const t of c.implements) this.replaceType(t);
+		for (const m of c.members) {
+			if (c.interface && m.kind === "Method") this.interfaceMethod(m);
+			else this.definition(m, info, true);
+		}
+	}
+
+	private interfaceMethod(m: A.MethodDef): void {
+		const fn = m.fn;
+		this.edits.replace(m.modifiers[0]?.start ?? fn.keyword.start, this.skipSpace(fn.keyword.end), "");
+		this.signature(fn, this.ctx(null, false));
+	}
+
+	private method(m: A.MethodDef, cls: ClassInfo): void {
+		const fn = m.fn;
+		const isStatic = m.modifiers.some((x) => x.name === "static");
+		const start = m.modifiers[0]?.start ?? fn.keyword.start;
+		this.attributes(m);
+		const isConstructor = fn.name?.name === cls.name && !fn.accessor;
+		if (isConstructor) this.edits.replace(start, fn.name!.end, "constructor");
+		else {
+			const mods = this.modifiers(m.modifiers, false);
+			this.edits.replace(start, this.skipSpace(fn.keyword.end), mods ? mods + " " : "");
+		}
+		// TypeScript setters and constructors can't declare a return type.
+		const noReturnType = fn.accessor === "set" || isConstructor;
+		if (noReturnType && fn.returnType) this.edits.replace(fn.paramsEnd + 1, fn.returnType.end, "");
+		const ctx = this.ctx(cls, isStatic);
+		this.signature(fn, ctx, noReturnType);
+		if (!fn.body) return;
+		// AS3 calls super() implicitly; TypeScript requires it to be written, before anything else.
+		const callsSuper = fn.body.body.some((s) => s.kind === "ExprStmt" && s.expr.kind === "Call" && s.expr.callee.kind === "Super");
+		if (isConstructor && this.corpus.superclass(cls) && !callsSuper) this.edits.insert(fn.body.start + 1, " super();");
+		this.body(fn, ctx);
+	}
+
+	private field(f: A.FieldDef, cls: ClassInfo): void {
+		const isStatic = f.modifiers.some((x) => x.name === "static");
+		const mods = this.modifiers(f.modifiers, f.decl.keyword.name === "const");
+		this.attributes(f);
+		const start = f.modifiers[0]?.start ?? f.decl.keyword.start;
+		this.edits.replace(start, this.skipSpace(f.decl.keyword.end), mods ? mods + " " : "");
+		const ctx = this.ctx(cls, isStatic);
+		f.decl.decls.forEach((d, i) => {
+			// `var a:int, b:int;` becomes two TypeScript fields.
+			if (i > 0) this.edits.replace(f.decl.decls[i - 1].end, d.start, `; ${mods ? mods + " " : ""}`);
+			this.declarator(d, ctx);
+		});
+	}
+
+	private packageFunction(m: A.MethodDef, inPackage: boolean): void {
+		this.attributes(m);
+		this.edits.replace(m.modifiers[0]?.start ?? m.fn.keyword.start, m.fn.keyword.end, inPackage ? "export function" : "function");
+		const ctx = this.ctx(null, true);
+		this.signature(m.fn, ctx);
+		if (m.fn.body) this.body(m.fn, ctx);
+	}
+
+	private packageVar(f: A.FieldDef, inPackage: boolean): void {
+		this.attributes(f);
+		const kw = f.decl.keyword;
+		this.edits.replace(f.modifiers[0]?.start ?? kw.start, kw.end, `${inPackage ? "export " : ""}${kw.name}`);
+		const ctx = this.ctx(null, true);
+		for (const d of f.decl.decls) this.declarator(d, ctx);
+	}
+
+	/** Type, initializer and AS3 default value of one field or package variable. */
+	private declarator(d: A.Declarator, ctx: Ctx): void {
+		if (d.type) this.replaceType(d.type);
+		if (d.init) {
+			this.expr(d.init, ctx);
+			this.coerce(d.init, this.resolveTy(d.type, this.file), ctx);
+			return;
+		}
+		const dv = this.defaultValue(d.type);
+		if (dv) this.edits.insert(d.end, ` = ${dv}`);
+	}
+
+	// ---- Functions ----
+
+	/** A variable, parameter or nested function name being declared. */
+	private binding(n: A.Name): void {
+		if (STRICT_RESERVED.has(n.name)) this.edits.replace(n.start, n.end, n.name + "_");
+	}
+
+	private signature(fn: A.FunctionNode, ctx: Ctx, isSetter = false): void {
+		for (const p of fn.params) {
+			this.binding(p.name);
+			if (p.type) this.replaceType(p.type);
+			else if (!p.init) this.edits.insert(p.name.end, p.rest ? ":any[]" : ":any");
+			if (p.init) this.expr(p.init, ctx);
+		}
+		if (fn.returnType && !isSetter) this.replaceType(fn.returnType);
+	}
+
+	private functionScope(fn: A.FunctionNode, parent: Scope | null): Scope {
+		const vars = new Map<string, A.TypeRef | null>([["arguments", null]]);
+		for (const p of fn.params) vars.set(p.name.name, p.type);
+		if (fn.body) collectDeclarations(fn.body.body, vars);
+		return { vars, parent };
+	}
+
+	/** `kind` says whose `this` the function body sees: a method's own, an arrow's (shared), or a nested function's (its own). */
+	private body(fn: A.FunctionNode, outer: Ctx, kind: "method" | "arrow" | "nested" = "method"): void {
+		const bodyStart = fn.body!.start + 1;
+		const ctx: Ctx = { ...outer, scope: this.functionScope(fn, outer.scope), returnType: fn.returnType, bodyStart };
+		if (kind === "method") ctx.methodStart = bodyStart;
+		if (kind === "nested" && !outer.alias && outer.cls && !outer.isStatic && !outer.methodStart) {
+			this.diag(fn.start, "Function inside a field initializer can't reach class members");
+		}
+		else if (kind === "nested" && !outer.alias && outer.cls && !outer.isStatic) {
+			if (this.lookup(outer, "self")) this.diag(fn.start, "Nested function needs a `self` alias, but the method already declares `self`");
+			const alias = this.aliases.get(outer.methodStart) ?? { at: outer.methodStart, used: false };
+			this.aliases.set(outer.methodStart, alias);
+			ctx.alias = alias;
+		}
+		for (const s of fn.body!.body) this.statement(s, ctx, false);
+	}
+
+	private lookup(ctx: Ctx, name: string): { type: A.TypeRef | null } | null {
+		for (let s = ctx.scope; s; s = s.parent) if (s.vars.has(name)) return { type: s.vars.get(name)! };
+		return null;
+	}
+
+	/**
+	 * AS3 closures reach class members through the scope chain whatever their
+	 * `this` is. An arrow function keeps the method's `this`, so it becomes one,
+	 * unless it needs a `function` of its own: a name, or `arguments`.
+	 */
+	private functionExpr(e: A.FunctionExpr, ctx: Ctx, isOperand = false): void {
+		const fn = e.fn;
+		let usesArguments = false;
+		walk(fn.body, (n) => {
+			if (n.kind === "Ident" && n.name === "arguments") usesArguments = true;
+		}, false);
+		this.signature(fn, ctx);
+		if (usesArguments || fn.name) {
+			this.body(fn, ctx, "nested");
+			return;
+		}
+		this.edits.replace(fn.keyword.start, this.skipSpace(fn.keyword.end), isOperand ? "(" : "");
+		this.edits.insert(fn.returnType ? fn.returnType.end : fn.paramsEnd + 1, " =>");
+		this.body(fn, ctx, "arrow");
+		// An arrow function next to an operator needs parentheses: `a || (() => {...})`.
+		if (isOperand) this.edits.insert(fn.end, ")");
+	}
+
+	/** An expression used as an operand, where a function expression turned arrow needs parentheses. */
+	private operand(e: A.Expr, ctx: Ctx): void {
+		if (e.kind === "Function") this.functionExpr(e, ctx, true);
+		else this.expr(e, ctx);
+	}
+
+	/**
+	 * A `function name() {}` inside a method stays a declaration, because AS3
+	 * code often calls such helpers above the line that declares them, which
+	 * only hoisting allows. Its members go through `self`.
+	 */
+	private nestedFunction(s: A.FunctionDecl, ctx: Ctx): void {
+		if (s.fn.name) this.binding(s.fn.name);
+		this.signature(s.fn, ctx);
+		this.body(s.fn, ctx, "nested");
+	}
+
+	// ---- Statements ----
+
+	private statement(s: A.Stmt, ctx: Ctx, inLoop: boolean): void {
+		switch (s.kind) {
+			case "Block":
+				for (const child of s.body) this.statement(child, ctx, inLoop);
+				return;
+			case "Var":
+				this.localVar(s, ctx, inLoop);
+				return;
+			case "FunctionDecl":
+				this.nestedFunction(s, ctx);
+				return;
+			case "ExprStmt":
+			case "Throw":
+				this.expr(s.kind === "ExprStmt" ? s.expr : s.arg, ctx);
+				return;
+			case "If":
+				this.expr(s.test, ctx);
+				this.statement(s.then, ctx, inLoop);
+				if (s.else) this.statement(s.else, ctx, inLoop);
+				return;
+			case "For":
+				if (s.init?.kind === "Var") this.localVar(s.init, ctx, inLoop);
+				else if (s.init) this.expr(s.init, ctx);
+				if (s.test) this.expr(s.test, ctx);
+				if (s.update) this.expr(s.update, ctx);
+				this.statement(s.body, ctx, true);
+				return;
+			case "ForIn":
+				this.forIn(s, ctx);
+				return;
+			case "While":
+				this.expr(s.test, ctx);
+				this.statement(s.body, ctx, true);
+				return;
+			case "DoWhile":
+				this.statement(s.body, ctx, true);
+				this.expr(s.test, ctx);
+				return;
+			case "Return":
+				if (s.arg) {
+					this.expr(s.arg, ctx);
+					this.coerce(s.arg, this.resolveTy(ctx.returnType, this.file), ctx);
+				}
+				return;
+			case "Try":
+				this.statement(s.block, ctx, inLoop);
+				if (s.handlers.length > 1) this.diag(s.handlers[1].start, "Multiple catch clauses are not converted yet");
+				for (const h of s.handlers) {
+					this.binding(h.param);
+					// TypeScript only allows `any` or `unknown` on a catch variable.
+					if (h.type) this.edits.replace(h.param.end, h.type.end, "");
+					this.statement(h.body, ctx, inLoop);
+				}
+				if (s.finalizer) this.statement(s.finalizer, ctx, inLoop);
+				return;
+			case "Switch":
+				this.expr(s.disc, ctx);
+				for (const c of s.cases) {
+					if (c.test) this.expr(c.test, ctx);
+					for (const child of c.body) this.statement(child, ctx, inLoop);
+				}
+				return;
+			case "Labeled":
+				this.statement(s.body, ctx, inLoop);
+				return;
+			case "ConfigBlock":
+				// AS3 drops the block at compile time when the flag is off; here it's checked at runtime.
+				if (s.ns !== "CONFIG") this.diag(s.start, `Conditional compilation ${s.ns}::${s.name} is not converted yet`);
+				this.edits.replace(s.start, s.body.start, `if (${this.useHelper("CONFIG")}.${s.name}) `);
+				this.statement(s.body, ctx, inLoop);
+				return;
+			case "Import":
+			case "UseNamespace":
+				this.removeLine(s);
+				return;
+			case "Break":
+			case "Continue":
+			case "Empty":
+				return;
+		}
+	}
+
+	private localVar(v: A.VarStmt, ctx: Ctx, inLoop: boolean): void {
+		for (const d of v.decls) {
+			this.binding(d.name);
+			if (d.type) this.replaceType(d.type);
+			if (d.init) {
+				this.expr(d.init, ctx);
+				this.coerce(d.init, this.resolveTy(d.type, this.file), ctx);
+				continue;
+			}
+			const dv = this.defaultValue(d.type);
+			if (!dv) continue;
+			// AS3 sets a declared variable to its default once, when the function starts, and never again.
+			// Doing it at the declaration is the same unless the declaration sits in a loop or the name is used earlier.
+			const usedEarlier = new RegExp(`\\b${d.name.name}\\b`).test(this.src.slice(ctx.bodyStart, d.start));
+			if (!ctx.bodyStart || (!inLoop && !usedEarlier)) this.edits.insert(d.end, ` = ${dv}`);
+			else this.edits.insert(ctx.bodyStart, ` var ${localName(d.name.name)}${d.type ? ":" + this.mapType(d.type) : ""} = ${dv};`);
+		}
+	}
+
+	private forIn(s: A.ForIn, ctx: Ctx): void {
+		this.expr(s.right, ctx);
+		let type: A.TypeRef | null = null;
+		if (s.left.kind === "Var") {
+			const d = s.left.decls[0];
+			this.binding(d.name);
+			type = d.type;
+			// TypeScript doesn't allow a type annotation on a for-in or for-of variable.
+			if (d.type) this.edits.replace(d.name.end, d.type.end, "");
+		}
+		else this.expr(s.left, ctx);
+		if (s.each) {
+			const left = this.edits.take(this.src, s.left.start, s.left.end);
+			const right = this.edits.take(this.src, s.right.start, s.right.end);
+			const typeArg = type ? `<${this.mapType(type)}>` : "";
+			this.edits.replace(s.keyword.start, s.keyword.end, "for");
+			this.edits.replace(s.head.start, s.head.end, `(${left} of ${this.useHelper("eachValue")}${typeArg}(${right}))`);
+		}
+		else if (type && ["int", "uint", "Number"].includes(type.name)) {
+			this.diag(s.start, `for-in variable typed ${type.name} gets string keys in JavaScript`);
+		}
+		this.statement(s.body, ctx, true);
+	}
+
+	// ---- Expressions ----
+
+	private expr(e: A.Expr, ctx: Ctx): void {
+		switch (e.kind) {
+			case "Ident":
+				this.ident(e, ctx);
+				return;
+			case "QName":
+				// Conditional-compilation constants like CONFIG::debug are read at runtime.
+				if (e.ns === "CONFIG") this.edits.replace(e.start, e.end, `${this.useHelper("CONFIG")}.${e.name}`);
+				else this.diag(e.start, `${e.ns}::${e.name} is not converted yet`);
+				return;
+			case "Attr":
+			case "Filter":
+				this.diag(e.start, "E4X expressions are not converted yet");
+				return;
+			case "This":
+				if (ctx.alias) this.diag(e.start, "`this` inside a nested function is not the instance in AS3 or TypeScript; check what it was meant to be");
+				return;
+			case "Super":
+				return;
+			case "Literal":
+				// AS3 reads `010` as ten; strict-mode JavaScript rejects it as an old-style octal.
+				if (e.type === "num" && /^0\d+$/.test(e.raw)) this.edits.replace(e.start, e.end, String(Number(e.raw)));
+				return;
+			case "Array":
+				for (const el of e.elements) if (el) this.expr(el, ctx);
+				return;
+			case "Object":
+				for (const p of e.props) this.expr(p.value, ctx);
+				return;
+			case "Function":
+				this.functionExpr(e, ctx);
+				return;
+			case "Unary":
+			case "Update":
+				this.operand(e.arg, ctx);
+				return;
+			case "Binary":
+				if (e.op === "is" || e.op === "as") this.isAs(e, ctx);
+				else {
+					this.operand(e.left, ctx);
+					this.operand(e.right, ctx);
+				}
+				return;
+			case "Assign":
+				this.assign(e, ctx);
+				return;
+			case "Cond":
+				this.operand(e.test, ctx);
+				this.expr(e.then, ctx);
+				this.expr(e.else, ctx);
+				return;
+			case "Seq":
+				for (const x of e.exprs) this.expr(x, ctx);
+				return;
+			case "Paren":
+				this.expr(e.expr, ctx);
+				return;
+			case "Call":
+				this.call(e, ctx);
+				return;
+			case "New":
+				this.newExpr(e, ctx);
+				return;
+			case "Member":
+				this.operand(e.object, ctx);
+				if (e.op !== ".") this.diag(e.start, "E4X expressions are not converted yet");
+				return;
+			case "Index":
+				this.operand(e.object, ctx);
+				this.expr(e.index, ctx);
+				if (e.attribute) this.diag(e.start, "E4X expressions are not converted yet");
+				return;
+			case "TypeArgs":
+				this.diag(e.start, "Vector.<T> used as a value is not converted yet");
+				return;
+			case "VectorLit": {
+				// `new <int>[1, 2]` is just an array.
+				this.edits.replace(e.start, this.src.indexOf("[", e.type.end), "");
+				for (const el of e.elements) this.expr(el, ctx);
+				return;
+			}
+		}
+	}
+
+	/** Add `this.` or `ClassName.` where AS3 reaches a member without one, and import what the name refers to. */
+	private ident(e: A.Ident, ctx: Ctx): void {
+		const name = e.name;
+		if (this.lookup(ctx, name)) {
+			if (STRICT_RESERVED.has(name)) this.edits.replace(e.start, e.end, localName(name));
+			return;
+		}
+		const cls = ctx.cls;
+		const m = cls ? this.corpus.findMember(cls, name) : null;
+		if (m && cls) {
+			if (m.static && (ctx.isStatic || m.owner === cls)) {
+				this.edits.insert(e.start, `${m.owner.name}.`);
+				this.useDef(m.owner, "value");
+				return;
+			}
+			if (!m.static && ctx.isStatic) {
+				this.diag(e.start, `Instance member "${name}" used in a static context`);
+				return;
+			}
+			// shortcut: an inherited static becomes `this.x`, relying on the hand-written base classes exposing
+			// such statics as instance members. Converting BaseContent.as itself needs those statics made instance members.
+			if (ctx.alias) ctx.alias.used = true;
+			this.edits.insert(e.start, ctx.alias ? "self." : "this.");
+			return;
+		}
+		const def = this.corpus.resolve(name, this.file);
+		if (def) {
+			this.useDef(def, "value");
+			return;
+		}
+		if (AS3_GLOBAL_HELPERS.has(name)) {
+			this.useHelper(name);
+			return;
+		}
+		if (JS_GLOBALS.has(name)) return;
+		this.diag(e.start, `Unknown name "${name}"`);
+	}
+
+	private isAs(e: A.Binary, ctx: Ctx): void {
+		this.expr(e.left, ctx);
+		this.expr(e.right, ctx);
+		if (e.right.kind === "Ident") {
+			const def = this.corpus.resolve(e.right.name, this.file);
+			if (def?.kind === "class" && def.decl.interface) {
+				this.diag(e.start, `"${e.op}" with interface ${def.name} needs a runtime interface check`);
+			}
+		}
+		const left = this.edits.take(this.src, e.left.start, e.left.end);
+		const right = this.edits.take(this.src, e.right.start, e.right.end);
+		const helper = this.useHelper(e.op === "is" ? "isType" : "asType");
+		this.edits.replace(e.start, e.end, `${helper}(${left}, ${right})`);
+	}
+
+	private assign(e: A.Assign, ctx: Ctx): void {
+		this.expr(e.left, ctx);
+		this.expr(e.right, ctx);
+		const slot = this.typeOf(e.left, ctx);
+		if (e.op === "=") {
+			this.coerce(e.right, slot, ctx);
+			return;
+		}
+		if (!isIntTy(slot) || !["+=", "-=", "*=", "/=", "%="].includes(e.op)) return;
+		if (e.op !== "/=" && !needsIntCoercion(slot, this.typeOf(e.right, ctx))) return;
+		if (!isSideEffectFree(e.left)) {
+			this.diag(e.start, `Compound assignment to an ${slot} is not coerced`);
+			return;
+		}
+		// `x /= 2` on an int becomes `x = int(x / (2))`.
+		const left = this.edits.take(this.src, e.left.start, e.left.end);
+		const right = this.edits.take(this.src, e.right.start, e.right.end);
+		const r = isAtomic(e.right) ? right : `(${right})`;
+		this.edits.replace(e.start, e.end, `${left} = ${this.useHelper(slot as string)}(${left} ${e.op.slice(0, -1)} ${r})`);
+	}
+
+	private call(e: A.Call, ctx: Ctx): void {
+		this.expr(e.callee, ctx);
+		for (const a of e.args) this.expr(a, ctx);
+		const target = this.calleeFunction(e.callee, ctx);
+		if (!target) return;
+		e.args.forEach((arg, i) => {
+			const p = target.fn.params[i];
+			if (p && !p.rest) this.coerce(arg, this.resolveTy(p.type, target.file), ctx);
+		});
+	}
+
+	private newExpr(e: A.New, ctx: Ctx): void {
+		if (e.callee.kind === "TypeArgs") {
+			// `new Vector.<int>()` is an empty array. `new Vector.<int>(n)` holds n default values.
+			const args = e.args ?? [];
+			if (args.length === 0) {
+				this.edits.replace(e.start, e.end, "[]");
+				return;
+			}
+			for (const a of args) this.expr(a, ctx);
+			const length = this.edits.take(this.src, args[0].start, args[0].end);
+			const dv = this.defaultValue(e.callee.args[0] ?? null) ?? "undefined";
+			// shortcut: a second `fixed` argument is dropped, since arrays can't be fixed-length; only code expecting a RangeError would notice.
+			this.edits.replace(e.start, e.end, `new Array(${length}).fill(${dv === "NaN" ? "0" : dv})`);
+			return;
+		}
+		this.expr(e.callee, ctx);
+		for (const a of e.args ?? []) this.expr(a, ctx);
+	}
+
+	/** Wrap `e` in int() or uint() if storing it into a slot of type `slot` needs it. */
+	private coerce(e: A.Expr, slot: Ty, ctx: Ctx): void {
+		if (!needsIntCoercion(slot, this.typeOf(e, ctx))) return;
+		const inner = this.edits.take(this.src, e.start, e.end);
+		this.edits.replace(e.start, e.end, `${this.useHelper(slot as string)}(${inner})`);
+	}
+
+	// ---- Static types, as far as declarations tell them ----
+
+	private memberTy(cls: ClassInfo, name: string): Ty {
+		const m = this.corpus.findMember(cls, name);
+		if (!m) return null;
+		if (m.kind === "method") return "Function";
+		return this.resolveTy(m.type, m.owner.file);
+	}
+
+	private calleeFunction(callee: A.Expr, ctx: Ctx): { fn: A.FunctionNode; file: SourceFile } | null {
+		let cls: ClassInfo | null = null;
+		let name: string;
+		if (callee.kind === "Ident") {
+			if (this.lookup(ctx, callee.name)) return null;
+			cls = ctx.cls;
+			name = callee.name;
+		}
+		else if (callee.kind === "Member" && callee.op === ".") {
+			const objTy = this.typeOf(callee.object, ctx, true);
+			cls = typeof objTy === "object" ? objTy : null;
+			name = callee.property.name;
+		}
+		else return null;
+		const m = cls ? this.corpus.findMember(cls, name) : null;
+		return m?.fn ? { fn: m.fn, file: m.owner.file } : null;
+	}
+
+	/**
+	 * The declared type of an expression, where declarations make it clear.
+	 * `asClass` returns the class itself for a class name, for static member lookups.
+	 */
+	private typeOf(e: A.Expr, ctx: Ctx, asClass = false): Ty {
+		switch (e.kind) {
+			case "Literal":
+				if (e.type === "num") return /^(\d+|0[xX][0-9a-fA-F]+)$/.test(e.raw) ? "int" : "Number";
+				if (e.type === "str") return "String";
+				if (e.type === "bool") return "Boolean";
+				return null;
+			case "Paren":
+				return this.typeOf(e.expr, ctx, asClass);
+			case "This":
+				return ctx.cls;
+			case "Ident": {
+				const local = this.lookup(ctx, e.name);
+				if (local) return this.resolveTy(local.type, this.file);
+				if (ctx.cls && this.corpus.findMember(ctx.cls, e.name)) return this.memberTy(ctx.cls, e.name);
+				if (asClass) return this.corpus.resolveClass(e.name, this.file);
+				return null;
+			}
+			case "Member": {
+				if (e.op !== ".") return null;
+				const obj = this.typeOf(e.object, ctx, true);
+				return typeof obj === "object" && obj ? this.memberTy(obj, e.property.name) : null;
+			}
+			case "Call": {
+				if (e.callee.kind === "Ident" && !this.lookup(ctx, e.callee.name)) {
+					if (["int", "uint", "Number", "String", "Boolean"].includes(e.callee.name)) return e.callee.name;
+				}
+				if (e.callee.kind === "Member" && e.callee.object.kind === "Ident" && e.callee.object.name === "Math") return "Number";
+				const target = this.calleeFunction(e.callee, ctx);
+				return target ? this.resolveTy(target.fn.returnType, target.file) : null;
+			}
+			case "New":
+				return e.callee.kind === "Ident" ? this.corpus.resolveClass(e.callee.name, this.file) : null;
+			case "Unary":
+				if (e.op === "!" || e.op === "delete") return "Boolean";
+				if (e.op === "~") return "int";
+				if (e.op === "typeof") return "String";
+				if (e.op === "-" || e.op === "+") return this.typeOf(e.arg, ctx);
+				return null;
+			case "Update":
+				return this.typeOf(e.arg, ctx);
+			case "Binary": {
+				const op = e.op;
+				if (["==", "!=", "===", "!==", "<", ">", "<=", ">=", "in", "is", "instanceof"].includes(op)) return "Boolean";
+				if (["&", "|", "^", "<<", ">>"].includes(op)) return "int";
+				if (op === ">>>") return "uint";
+				if (op === "as") return e.right.kind === "Ident" ? this.resolveTy({ name: e.right.name, args: [], start: 0, end: 0 }, this.file) : null;
+				const l = this.typeOf(e.left, ctx);
+				const r = this.typeOf(e.right, ctx);
+				if (op === "+" && (l === "String" || r === "String")) return "String";
+				// shortcut: int + int is treated as int, ignoring results past 2^31, which game values never reach.
+				if (["+", "-", "*", "%"].includes(op) && isIntTy(l) && isIntTy(r)) return "int";
+				if (["+", "-", "*", "/", "%"].includes(op)) return "Number";
+				return l === r ? l : null;
+			}
+			case "Cond": {
+				const a = this.typeOf(e.then, ctx);
+				return a === this.typeOf(e.else, ctx) ? a : null;
+			}
+			case "Assign":
+				return this.typeOf(e.left, ctx);
+			default:
+				return null;
+		}
+	}
+}
+
+/** The name a local gets in TypeScript, where strict mode reserves a few more words than AS3. */
+function localName(name: string): string {
+	return STRICT_RESERVED.has(name) ? name + "_" : name;
+}
+
+/** Variables a function declares anywhere in its body. AS3 `var` is function-scoped, as in JavaScript. */
+function collectDeclarations(stmts: A.Stmt[], vars: Map<string, A.TypeRef | null>): void {
+	for (const s of stmts) {
+		switch (s.kind) {
+			case "Var":
+				for (const d of s.decls) vars.set(d.name.name, d.type);
+				break;
+			case "FunctionDecl":
+				if (s.fn.name) vars.set(s.fn.name.name, null);
+				break;
+			case "Block":
+				collectDeclarations(s.body, vars);
+				break;
+			case "If":
+				collectDeclarations(s.else ? [s.then, s.else] : [s.then], vars);
+				break;
+			case "For":
+				if (s.init?.kind === "Var") collectDeclarations([s.init], vars);
+				collectDeclarations([s.body], vars);
+				break;
+			case "ForIn":
+				if (s.left.kind === "Var") collectDeclarations([s.left], vars);
+				collectDeclarations([s.body], vars);
+				break;
+			case "While":
+			case "DoWhile":
+			case "Labeled":
+				collectDeclarations([s.body], vars);
+				break;
+			case "Try":
+				collectDeclarations([s.block], vars);
+				for (const h of s.handlers) {
+					vars.set(h.param.name, h.type);
+					collectDeclarations([h.body], vars);
+				}
+				if (s.finalizer) collectDeclarations([s.finalizer], vars);
+				break;
+			case "Switch":
+				for (const c of s.cases) collectDeclarations(c.body, vars);
+				break;
+			case "ConfigBlock":
+				collectDeclarations([s.body], vars);
+				break;
+		}
+	}
+}
+
+/** Targets that can be read twice without side effects: `x`, `this.x`, `a.b.c`. */
+function isSideEffectFree(e: A.Expr): boolean {
+	if (e.kind === "Ident" || e.kind === "This") return true;
+	return e.kind === "Member" && e.op === "." && isSideEffectFree(e.object);
+}
+
+function isAtomic(e: A.Expr): boolean {
+	return ["Ident", "Literal", "This", "Paren", "Call", "Member", "Index", "Array", "Object"].includes(e.kind);
+}
