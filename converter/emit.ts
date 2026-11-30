@@ -27,7 +27,7 @@ const COERCE = "as3/coerce.ts";
 const BUILTINS = "as3/builtins.ts";
 const HELPERS = new Map([
 	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
-	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS],
+	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", BUILTINS],
 	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"],
 ]);
 
@@ -378,10 +378,10 @@ class Emitter {
 		return { cls, isStatic, scope: null, returnType: null, bodyStart: 0, methodStart: 0, alias: null };
 	}
 
-	private attributes(d: A.ClassDecl | A.MethodDef | A.FieldDef): void {
+	private attributes(d: A.ClassDecl | A.MethodDef | A.FieldDef, embedded = false): void {
 		for (const m of d.metadata) {
 			const text = this.src.slice(m.start, m.end);
-			if (text.startsWith("[Embed")) this.diag(m.start, "[Embed] assets are not converted yet");
+			if (text.startsWith("[Embed") && !embedded) this.diag(m.start, "[Embed] assets are not converted yet");
 			this.edits.replace(m.start, m.end, `/* ${text.replaceAll("*/", "* /")} */`);
 		}
 		if (d.config) {
@@ -535,7 +535,8 @@ class Emitter {
 	private field(f: A.FieldDef, cls: ClassInfo): void {
 		const isStatic = f.modifiers.some((x) => x.name === "static");
 		const mods = this.modifiers(f.modifiers, f.decl.keyword.name === "const");
-		this.attributes(f);
+		const asset = this.embedded(f);
+		this.attributes(f, asset !== null);
 		const start = f.modifiers[0]?.start ?? f.decl.keyword.start;
 		this.edits.replace(start, this.skipSpace(f.decl.keyword.end), mods ? mods + " " : "");
 		const ctx = this.ctx(cls, isStatic);
@@ -543,12 +544,38 @@ class Emitter {
 		f.decl.decls.forEach((d, i) => {
 			// `var a:int, b:int;` becomes two TypeScript fields.
 			if (i > 0) this.edits.replace(f.decl.decls[i - 1].end, d.start, `; ${mods ? mods + " " : ""}`);
+			if (asset) {
+				if (d.type) this.replaceType(d.type);
+				// shortcut: an instance field gets a new class per instance; upstream's one (Component.Ronda) is never compared.
+				this.edits.insert(d.end, ` = ${asset}`);
+				return;
+			}
 			this.declarator(d, ctx);
 			if (onFirstUse && d.init && !isConstantInit(d.init)) {
 				const init = this.edits.take(this.src, d.init.start, d.init.end);
 				this.edits.replace(d.init.start, d.init.end, `${this.useHelper("lazy")}(() => (${init}))`);
 			}
 		});
+	}
+
+	/**
+	 * `[Embed(source="../../res/a.png")] var a:Class;` gets the value
+	 * `embed("res/a.png")`, which names the file by its path in the upstream
+	 * checkout; see embed in src/as3/builtins.ts. Null for forms upstream
+	 * doesn't use, which stay reported: a source rooted at "/", one outside
+	 * the checkout, or several variables or an initializer after the metadata.
+	 */
+	private embedded(f: A.FieldDef): string | null {
+		const meta = f.metadata.find((m) => this.src.startsWith("[Embed", m.start));
+		if (!meta || f.decl.decls.length !== 1 || f.decl.decls[0].init) return null;
+		const attrs = new Map([...this.src.slice(meta.start, meta.end).matchAll(/(\w+)\s*=\s*(["'])(.*?)\2/g)].map((m) => [m[1], m[3]]));
+		const source = attrs.get("source");
+		// The AS3 source root is the checkout's classes/ folder, and the source is relative to the .as file.
+		const path = source && posix.join("classes", posix.dirname(this.file.path), source);
+		if (!path || source.startsWith("/") || path.startsWith("../")) return null;
+		attrs.delete("source");
+		const rest = attrs.size ? `, { ${[...attrs].map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(", ")} }` : "";
+		return `${this.useHelper("embed")}(${JSON.stringify(path)}${rest})`;
 	}
 
 	private packageFunction(m: A.MethodDef, inPackage: boolean): void {
