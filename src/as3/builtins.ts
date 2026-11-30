@@ -7,8 +7,8 @@
  * classes call `implementInterfaces`. Every class calls `registerClass` with
  * its AS3 name, for `getQualifiedClassName` and `getDefinitionByName`.
  * It also stands in for the few Flash and Flex library classes game logic
- * uses: `IllegalOperationError`, `NumberFormatter`, mx.logging's `Log`, and
- * `Proxy`, which DefaultDict extends.
+ * uses: `IllegalOperationError`, `NumberFormatter`, mx.logging's `Log`,
+ * `TraceTarget` and `LogEventLevel`, and `Proxy`, which DefaultDict extends.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -153,21 +153,53 @@ export interface ILogger {
 	warn(message: string): void;
 }
 
+/** mx.logging.LogEventLevel. A target logs the messages at its level and above. */
+export const LogEventLevel = { ALL: 0, DEBUG: 2, INFO: 4, WARN: 6, ERROR: 8, FATAL: 1000 } as const;
+
 /**
- * mx.logging.Log, for LoggerFactory. Upstream's CoC.setUpLogging traces the
- * log at WARN and up, or DEBUG and up in debug builds, as "[WARN] category
- * message" after the date and time; this writes the same to the console.
- * shortcut: no levels to set, no logger cache, and a message's `{0}` isn't filled from extra arguments.
- * Upstream configures logging only in CoC.setUpLogging, never compares loggers and passes only a message.
+ * mx.logging.targets.TraceTarget, which CoC.setUpLogging sets to WARN, or to
+ * DEBUG in debug builds, and adds to Log. As in Flex, it traces each message
+ * at its level and up, after the parts its `include` flags turn on:
+ * "11/30/2026 09:05:07.042 [WARN] category message" with all four.
+ */
+export class TraceTarget {
+	level: number = LogEventLevel.ALL;
+	fieldSeparator = " ";
+	includeDate = false;
+	includeTime = false;
+	includeCategory = false;
+	includeLevel = false;
+
+	logEvent(category: string, level: keyof typeof LogEventLevel, message: string): void {
+		const d = new Date();
+		const pad = (n: number, width = 2): string => String(n).padStart(width, "0");
+		const sep = this.fieldSeparator;
+		trace((this.includeDate ? `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}${sep}` : "")
+			+ (this.includeTime ? `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}${sep}` : "")
+			+ (this.includeLevel ? `[${level}]${sep}` : "")
+			+ (this.includeCategory ? category + sep : "")
+			+ message);
+	}
+}
+
+const logTargets: TraceTarget[] = [];
+
+/**
+ * mx.logging.Log, for LoggerFactory. As in Flex, a logger writes nothing until
+ * a target is added, and then passes each message to every target whose level
+ * it reaches. A target's level is read per message, so setting it later works too.
+ * shortcut: no target filters, no logger cache, and a message's `{0}` isn't filled from extra arguments.
+ * Upstream adds one target, whose default filter takes every category. It never compares loggers and passes only a message.
  */
 export const Log = {
-	/** Takes CoC.setUpLogging's trace target and ignores it: the console logger needs no target. */
-	addTarget(_target: unknown): void {},
+	addTarget(target: TraceTarget): void {
+		logTargets.push(target);
+	},
 	getLogger(category: string): ILogger {
-		const at = (level: string, write: (text: string) => void, debugOnly = false) => (message: string): void => {
-			if (!debugOnly || CONFIG.debug) write(`[${level}] ${category} ${message}`);
+		const at = (level: "DEBUG" | "INFO" | "WARN") => (message: string): void => {
+			for (const target of logTargets) if (LogEventLevel[level] >= target.level) target.logEvent(category, level, message);
 		};
-		return { category, debug: at("DEBUG", console.debug, true), info: at("INFO", console.info, true), warn: at("WARN", console.warn) };
+		return { category, debug: at("DEBUG"), info: at("INFO"), warn: at("WARN") };
 	},
 };
 

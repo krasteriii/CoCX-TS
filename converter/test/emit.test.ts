@@ -645,14 +645,16 @@ test("describeType becomes the runtime helper, also where it's named with its pa
 	assert.deepEqual(Color.keys(Color.RED), ["name"]);
 });
 
-test("game logic's Flash and Flex classes become runtime helpers, and `extends Object` is dropped", async () => {
-	// The shapes of upstream's LoggerFactory, TemporaryBuff, Creature.checkVaginaPresent and Utils.formatNumber.
+test("game logic's Flash and Flex classes become runtime helpers, and `extends Object` is dropped", async (t) => {
+	// The shapes of upstream's LoggerFactory, TemporaryBuff, Creature.checkVaginaPresent, Utils.formatNumber and CoC.setUpLogging.
 	const sources: [string, string][] = [["classes/Stats.as", `package classes {
 	import flash.errors.IllegalOperationError;
 	import flash.utils.getQualifiedClassName;
 	import mx.formatters.NumberFormatter;
 	import mx.logging.ILogger;
 	import mx.logging.Log;
+	import mx.logging.LogEventLevel;
+	import mx.logging.targets.TraceTarget;
 
 	public class Stats extends Object {
 		private static var LOGGER:ILogger = Log.getLogger(getQualifiedClassName(Stats).replace(/::/g, "."));
@@ -661,13 +663,28 @@ test("game logic's Flash and Flex classes become runtime helpers, and `extends O
 		public function Stats() {
 		}
 
+		public static function setUpLogging():void {
+			var traceTarget:TraceTarget = new TraceTarget();
+			traceTarget.level = LogEventLevel.WARN;
+			CONFIG::debug
+			{
+				traceTarget.level = LogEventLevel.DEBUG;
+			}
+			traceTarget.includeCategory = true;
+			traceTarget.includeLevel = true;
+			Log.addTarget(traceTarget);
+		}
+
 		public static function formatNumber(value:Number):String {
 			var nf:NumberFormatter = new NumberFormatter();
 			return nf.format(value);
 		}
 
 		public function checkAlive():void {
-			if (hp <= 0) throw new IllegalOperationError("Creature is dead.");
+			if (hp <= 0) {
+				LOGGER.warn("dead");
+				throw new IllegalOperationError("Creature is dead.");
+			}
 			LOGGER.debug("alive");
 		}
 
@@ -687,14 +704,20 @@ test("game logic's Flash and Flex classes become runtime helpers, and `extends O
 	has("export class Stats {", stats);
 	has("private static LOGGER:ILogger = Log.getLogger(", stats);
 	has("var nf:NumberFormatter = new NumberFormatter();", stats);
-	has(`import { getQualifiedClassName, IllegalOperationError, type ILogger, isType, Log, NumberFormatter, registerClass } from "../as3/builtins.ts";`, stats);
+	has("var traceTarget:TraceTarget = new TraceTarget();", stats);
+	has("if (CONFIG.debug)", stats);
+	has(`import { CONFIG, getQualifiedClassName, IllegalOperationError, type ILogger, isType, Log, LogEventLevel, NumberFormatter, registerClass, TraceTarget } from "../as3/builtins.ts";`, stats);
 	const js = stripTypeScriptTypes(stats.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
 	const { Stats } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	const lines: string[] = [];
+	t.mock.method(console, "log", (text: string) => lines.push(text));
+	Stats.setUpLogging();
 	const s = new Stats();
 	assert.equal(s.hp, 10, "constructs: with `extends Object` kept, the constructor would need a super() call");
 	assert.equal(s.check(), "alive");
 	s.hp = 0;
 	assert.equal(s.check(), "true Creature is dead.", "the IllegalOperationError clause catches it, not the Error one");
+	assert.deepEqual(lines, ["[WARN] classes.Stats dead"], "the target set up at WARN traces the warning, not the debug message");
 	assert.equal(Stats.formatNumber(1234567.5), "1,234,567.5");
 	assert.equal(Stats.category(), "classes.Stats");
 });
