@@ -4,6 +4,7 @@
 // the commit pinned in .github/workflows/ci.yml). Skipped otherwise.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { ENTRY_POINT, loadUpstream, type Corpus } from "../corpus.ts";
@@ -119,6 +120,20 @@ function withoutIf(tokens: string[], marker: string): string[] {
 	}
 	throw new Error("unbalanced braces");
 }
+
+test("every [Embed] the game builds converts, naming a file that exists in the checkout", { skip }, () => {
+	const paths: string[] = [];
+	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
+		if (!file.src.includes("[Embed")) continue;
+		const converted = convertFile(corpus(), file);
+		assert.deepEqual(converted.diagnostics.filter((d) => d.message.startsWith("[Embed]")), [], file.path);
+		paths.push(...[...converted.code.matchAll(/\bembed\("([^"]*)"/g)].map((m) => m[1]));
+	}
+	assert.equal(paths.length, 323);
+	// CI checks out only classes/, so the files are looked up in git's tree rather than on disk. Case counts, as on a web server.
+	const tree = new Set(execFileSync("git", ["-C", upstream!, "ls-tree", "-r", "--name-only", "HEAD"], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n"));
+	assert.deepEqual(paths.filter((p) => !tree.has(p)), []);
+});
 
 test("converted Bazaar.as matches the hand port", { skip }, () => {
 	const converted = convertFile(corpus(), corpus().files.get("classes/Scenes/Places/Bazaar.as")!);

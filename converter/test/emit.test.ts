@@ -306,6 +306,32 @@ test("several catch clauses become one that runs the first matching clause and r
 	assert.equal(Loader.finished, 3);
 });
 
+test("[Embed] fields become classes that name the file by its path in the upstream checkout", async () => {
+	// The shapes of upstream's SpriteDb.as and CoCLoader.as, which sits at classes/classes/display/ in the checkout.
+	const sources: [string, string][] = [["classes/display/Assets.as", `package classes.display {
+	public class Assets {
+		[Embed(source="../../../res/sprites/aiko.png")]
+		public static const aiko:Class;
+		[Embed(source = '../../../content/coc.xml', mimeType="application/octet-stream")]
+		public static var text:Class;
+		[Embed(source="/res/rooted.png")]
+		public static var rooted:Class;
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const assets = convertFile(corpus, corpus.files.get("classes/display/Assets.as")!);
+	has(`static readonly aiko:any = embed("res/sprites/aiko.png");`, assets);
+	has(`static text:any = embed("content/coc.xml", { mimeType: "application/octet-stream" });`, assets);
+	// Upstream has no source rooted at "/", so that form stays reported.
+	assert.deepEqual(assets.diagnostics.map((d) => [d.line, d.message]), [[7, "[Embed] assets are not converted yet"]]);
+	const js = stripTypeScriptTypes(assets.code).replaceAll(`"../../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Assets } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	assert.equal(Assets.aiko.source, "res/sprites/aiko.png");
+	assert.deepEqual(Assets.text.attributes, { mimeType: "application/octet-stream" });
+	assert.notEqual(Assets.aiko, Assets.text, "each asset is a class of its own, as in AS3");
+	assert.ok(new Assets.aiko() instanceof Assets.aiko, "and can be instantiated, as CoCLoader does while loading");
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);

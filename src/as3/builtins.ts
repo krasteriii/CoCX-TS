@@ -2,8 +2,9 @@
  * AS3 operators, loops and globals that JavaScript has no direct equivalent for.
  * The converter rewrites `x is T` to `isType(x, T)`, `x as T` to
  * `asType(x, T)`, `for each (v in o)` to `for (v of eachValue(o))`, and
- * `CONFIG::debug` to `CONFIG.debug`. Interfaces get a runtime value from
- * `defineInterface`, and implementing classes call `implementInterfaces`.
+ * `CONFIG::debug` to `CONFIG.debug`, and `[Embed]` fields to `embed(...)`.
+ * Interfaces get a runtime value from `defineInterface`, and implementing
+ * classes call `implementInterfaces`.
  */
 import { int, uint } from "./coerce.ts";
 
@@ -14,6 +15,21 @@ import { int, uint } from "./coerce.ts";
  * platform code that gets rewritten by hand.
  */
 export const CONFIG = { debug: false, release: true, AIR: false, STANDALONE: false };
+
+/**
+ * An `[Embed]` asset. The Flex compiler builds the file into the SWF as a
+ * class, and `new Asset()` returns its content: a Bitmap, a ByteArray or a
+ * font. Here each asset is still a class of its own, so `new` works and
+ * nothing that checks it against null changes, but the class only names the
+ * file: its path in the upstream checkout, such as "res/sprites/aiko.png",
+ * and the metadata's other attributes. Loading the file is platform code.
+ */
+export function embed(source: string, attributes: Readonly<Record<string, string>> = {}) {
+	return class EmbeddedAsset {
+		static readonly source = source;
+		static readonly attributes = attributes;
+	};
+}
 
 /** AS3 `trace(...)`: arguments joined by spaces, like the Flash debug log. */
 export function trace(...args: unknown[]): void {
