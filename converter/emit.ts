@@ -340,7 +340,15 @@ class Emitter {
 				this.removeLine(d);
 				return;
 			case "ConfigMembers":
-				this.diag(d.start, `Conditional compilation block CONFIG::${d.name} is not converted yet`);
+				// AS3 compiles these only when the flag is on. Here they're always defined, and the code that uses them checks the flag at runtime (see the ConfigBlock statement).
+				if (d.ns !== "CONFIG") this.diag(d.start, `Conditional compilation ${d.ns}::${d.name} is not converted yet`);
+				this.edits.insert(d.start, "/* ");
+				this.edits.insert(d.bodyStart + 1, " */");
+				this.edits.replace(d.end - 1, d.end, "/* } */");
+				for (const m of d.members) {
+					this.runsWhenOff(m, d.name);
+					this.definition(m, cls, inPackage);
+				}
 				return;
 			case "Namespace":
 				this.diag(d.start, "Namespace declarations are not converted yet");
@@ -368,16 +376,23 @@ class Emitter {
 		return { cls, isStatic, scope: null, returnType: null, bodyStart: 0, methodStart: 0, alias: null };
 	}
 
-	private attributes(d: A.Attributes): void {
+	private attributes(d: A.ClassDecl | A.MethodDef | A.FieldDef): void {
 		for (const m of d.metadata) {
 			const text = this.src.slice(m.start, m.end);
 			if (text.startsWith("[Embed")) this.diag(m.start, "[Embed] assets are not converted yet");
 			this.edits.replace(m.start, m.end, `/* ${text.replaceAll("*/", "* /")} */`);
 		}
+		// `CONFIG::AIR public function f()`: always defined, like a CONFIG::AIR { ... } block's members.
 		if (d.config) {
-			this.diag(d.config.start, `Conditional compilation CONFIG::${d.config.name} is not converted yet`);
-			this.edits.replace(d.config.start, d.config.end, `/* CONFIG::${d.config.name} */`);
+			if (d.config.ns !== "CONFIG") this.diag(d.config.start, `Conditional compilation ${d.config.ns}::${d.config.name} is not converted yet`);
+			this.runsWhenOff(d, d.config.name);
+			this.edits.replace(d.config.start, d.config.end, `/* ${d.config.ns}::${d.config.name} */`);
 		}
+	}
+
+	/** Definitions under a CONFIG flag are always defined here, so what they run while loading or constructing runs with the flag off too. */
+	private runsWhenOff(d: A.Definition, flag: string): void {
+		if (d.kind === "StaticInit" || (d.kind === "Field" && d.decl.decls.some((v) => v.init))) this.diag(d.start, `Runs even when CONFIG::${flag} is off`);
 	}
 
 	/** TypeScript modifiers in the order TypeScript requires. `public`, `internal` and `final` are dropped. */

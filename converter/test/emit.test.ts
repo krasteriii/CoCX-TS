@@ -203,6 +203,39 @@ test("interfaces get a runtime value and implementing classes register theirs, s
 	}
 });
 
+test("definitions under CONFIG:: are always defined, and the code that uses them checks the flag at runtime", () => {
+	const sources: [string, string][] = [["classes/Saver.as", `package classes {
+	CONFIG::AIR
+	{
+		import flash.filesystem.File;
+	}
+
+	public class Saver {
+		CONFIG::AIR {
+		public var slot:int;
+		public var ready:Boolean = open();
+		}
+
+		CONFIG::AIR
+		public function open():Boolean { return true; }
+
+		public function save():void {
+			CONFIG::AIR { open(); }
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const saver = convertFile(corpus, corpus.files.get("classes/Saver.as")!);
+	has("/* CONFIG::AIR\n\t{ */\n\t/* } */", saver);
+	has("/* CONFIG::AIR { */\n\t\tslot:int = 0;", saver);
+	has("ready:boolean = this.open();\n\t\t/* } */", saver);
+	has("/* CONFIG::AIR */\n\t\topen():boolean", saver);
+	has("if (CONFIG.AIR) { this.open(); }", saver);
+	// AS3 wouldn't build the field with the flag off; here its initializer runs anyway.
+	assert.deepEqual(saver.diagnostics.map((d) => `${d.line}: ${d.message}`), ["10: Runs even when CONFIG::AIR is off"]);
+	assert.doesNotThrow(() => stripTypeScriptTypes(saver.code));
+});
+
 test("closures keep the instance: function expressions become arrows, nested functions use self", () => {
 	has(`this.later(():void => { this.say("x"); });`);
 	has("helpers():void { const self = this;");
