@@ -161,8 +161,8 @@ class Parser {
 			const name = this.next().value;
 			const open = this.expect("{").start;
 			const members = this.parseDefinitionsUntilBrace(open);
-			this.next();
-			return { kind: "ConfigMembers", ns, name, members, start, end: this.prevEnd };
+			const close = this.next();
+			return { kind: "ConfigMembers", ns, name, members, start, end: close.end, bodyStart: open, bodyEnd: close.start };
 		}
 		const attrs = this.parseAttributes();
 		const hasAttrs = attrs.modifiers.length > 0 || attrs.metadata.length > 0 || attrs.config !== null;
