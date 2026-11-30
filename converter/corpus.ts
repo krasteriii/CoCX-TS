@@ -225,26 +225,176 @@ export class Corpus {
 		return this.exportNames.get(def) ?? def.name;
 	}
 
-	private firstUse = new Map<ClassInfo, boolean>();
+	private firstUse: Set<ClassInfo> | undefined;
 
 	/**
 	 * Whether a class's statics must wait for the class's first use, as AS3
 	 * runs them, rather than run at load time: true when its static
-	 * initializers read game state (the CoC instance), which doesn't exist
-	 * until the game has started.
+	 * initializers, followed into everything they run, read the running game
+	 * (`CoC.instance`), which doesn't exist until the game has started. Also
+	 * true when they read a static of a class that waits, since that would run
+	 * its initializers at load time after all.
 	 */
 	initializesOnFirstUse(cls: ClassInfo): boolean {
-		let result = this.firstUse.get(cls);
-		if (result !== undefined) return result;
-		result = false;
-		for (const init of staticInitializers(cls.decl)) {
-			// Functions written inside an initializer run later, when called, so their CoC uses don't count.
-			forEachLoadTimeNode(init, (n) => {
-				if (n.kind === "Ident" && this.resolve(n.name, cls.file)?.fqn === GAME_STATE && cls.fqn !== GAME_STATE) result = true;
+		if (!this.firstUse) {
+			const waiting = new Set<ClassInfo>();
+			const readers = new Map<ClassInfo, ClassInfo[]>();
+			for (const c of this.allClasses()) {
+				if (c.fqn === GAME_STATE) continue;
+				const reads = this.readsAtLoad(c);
+				if (reads.game) waiting.add(c);
+				for (const other of reads.statics) if (other !== c) readers.set(other, [...(readers.get(other) ?? []), c]);
+			}
+			const queue = [...waiting];
+			while (queue.length) {
+				for (const reader of readers.get(queue.pop()!) ?? []) {
+					if (!waiting.has(reader)) {
+						waiting.add(reader);
+						queue.push(reader);
+					}
+				}
+			}
+			this.firstUse = waiting;
+		}
+		return this.firstUse.has(cls);
+	}
+
+	/**
+	 * What a class's static initializers read while loading, followed into
+	 * everything they run: whether they read the running game, and which
+	 * classes' static fields they read. `CoC.instance` is null while loading,
+	 * so code that runs only once it is set is skipped, as in
+	 * `if (CoC.instance && CoC.instance.mainView) ...`.
+	 */
+	private readsAtLoad(cls: ClassInfo): { game: boolean; statics: Set<ClassInfo> } {
+		const statics = new Set<ClassInfo>();
+		let game = false;
+		const work: LoadTimeCode[] = staticInitializers(cls.decl).map((code) => ({ code, file: cls.file, cls }));
+		const seen = new Set<unknown>();
+		while (work.length && !game) {
+			const at = work.pop()!;
+			if (seen.has(at.code)) continue;
+			seen.add(at.code);
+			forEachNodeWhileLoading(at.code, (e) => this.isGameInstance(e, at.file), (n) => {
+				if (this.isGameInstance(n, at.file)) game = true;
+				const field = this.staticFieldRead(n, at);
+				if (field) statics.add(field.owner);
+				work.push(...this.codeRunBy(n, at), ...this.instanceCodeRunBy(n, at));
 			});
 		}
-		this.firstUse.set(cls, result);
-		return result;
+		return { game, statics };
+	}
+
+	/** Whether `e` is `CoC.instance`, the running game. */
+	private isGameInstance(e: any, file: SourceFile): boolean {
+		return e.kind === "Member" && e.op === "." && e.property.name === "instance" && e.object.kind === "Ident" && this.resolve(e.object.name, file)?.fqn === GAME_STATE;
+	}
+
+	/** The static field node `n` reads, as `Cls.field` or a bare `field` in its class's code. */
+	private staticFieldRead(n: any, at: LoadTimeCode): MemberInfo | null {
+		let m: MemberInfo | null = null;
+		if (n.kind === "Member" && n.object.kind === "Ident" && !this.localsOf(at.fn).has(n.object.name)) {
+			const owner = this.resolveClass(n.object.name, at.file);
+			m = owner && this.findMember(owner, n.property.name);
+		}
+		else if (n.kind === "Ident" && at.cls && !this.localsOf(at.fn).has(n.name)) m = this.findMember(at.cls, n.name);
+		return m?.static && (m.kind === "field" || m.kind === "const") ? m : null;
+	}
+
+	private locals = new WeakMap<A.FunctionNode, Map<string, A.TypeRef | null>>();
+
+	/** A function's parameters and local variables, with their declared types. */
+	private localsOf(fn: A.FunctionNode | undefined): Map<string, A.TypeRef | null> {
+		if (!fn) return new Map();
+		let out = this.locals.get(fn);
+		if (!out) {
+			const found = new Map(fn.params.map((p) => [p.name.name, p.type]));
+			forEachLoadTimeNode(fn.body, (n) => {
+				if (n.kind === "Var") for (const d of n.decls) found.set(d.name.name, d.type);
+			});
+			out = found;
+			this.locals.set(fn, out);
+		}
+		return out;
+	}
+
+	private instanceMembers: Map<string, (LoadTimeCode & { cls: ClassInfo; accessor: "get" | "set" | null })[]> | undefined;
+
+	/**
+	 * The instance methods and accessors node `n` may run: a call `x.m()` or
+	 * `m()`, or a read or write of `x.p` or `p`. The receiver's declared type
+	 * picks the member, and overrides in subclasses count too. A receiver of
+	 * unknown type could be anything, so every class's member of that name counts.
+	 */
+	private instanceCodeRunBy(n: any, at: LoadTimeCode): LoadTimeCode[] {
+		const call = n.kind === "Call";
+		const target = call ? n.callee : n;
+		let name: string;
+		let owner: ClassInfo | "any" | null;
+		if (target.kind === "Ident") {
+			name = target.name;
+			owner = this.localsOf(at.fn).has(name) ? null : at.cls;
+		}
+		else if (target.kind === "Member" && target.op === ".") {
+			name = target.property.name;
+			owner = this.receiverClass(target.object, at);
+		}
+		else return [];
+		const m = owner && owner !== "any" ? this.findMember(owner, name) : null;
+		if (owner !== "any" && (!m || m.static || m.kind === "field" || m.kind === "const" || (m.kind === "method" && !call))) return [];
+		if (!this.instanceMembers) {
+			this.instanceMembers = new Map();
+			for (const k of this.allClasses()) {
+				for (const d of classMembers(k.decl)) {
+					if (d.kind !== "Method" || !d.fn.body || !d.fn.name || d.fn.name.name === k.name || d.modifiers.some((x) => x.name === "static")) continue;
+					const list = this.instanceMembers.get(d.fn.name.name) ?? [];
+					list.push({ code: d.fn.body, file: k.file, cls: k, fn: d.fn, accessor: d.fn.accessor });
+					this.instanceMembers.set(d.fn.name.name, list);
+				}
+			}
+		}
+		return (this.instanceMembers.get(name) ?? []).filter((x) => (call || x.accessor) && (!m || this.inherits(x.cls, m.owner)));
+	}
+
+	/** The class a member access's receiver is an instance of: "any" when its type is unknown, null when it's none of the game's classes. */
+	private receiverClass(e: A.Expr, at: LoadTimeCode): ClassInfo | "any" | null {
+		while (e.kind === "Paren") e = e.expr;
+		if (e.kind === "This") return at.cls;
+		if (e.kind === "Super") return at.cls && this.superclass(at.cls);
+		if (e.kind !== "Ident") return "any";
+		const locals = this.localsOf(at.fn);
+		if (locals.has(e.name)) return this.typeClass(locals.get(e.name)!, at.file);
+		const def = this.resolve(e.name, at.file);
+		// A class name: its statics, which codeRunBy follows.
+		if (def?.kind === "class") return null;
+		if (def) return this.typeClass(def.type, def.file);
+		const field = at.cls && this.findMember(at.cls, e.name);
+		// Otherwise a global the game doesn't define, such as Math or stage.
+		return field ? this.typeClass(field.type, field.owner.file) : null;
+	}
+
+	private typeClass(type: A.TypeRef | null, file: SourceFile): ClassInfo | "any" | null {
+		if (!type || type.name === "*") return "any";
+		// shortcut: a value declared `Object` is taken as plain data, as upstream uses it (option bags, saves),
+		// so `params.description` runs no getter. Make it "any" if a class instance turns up behind one.
+		if (type.name === "Object") return null;
+		const cls = this.resolveClass(type, file);
+		// Implementing an interface doesn't make a class its subclass, so its implementations are found by name.
+		return cls?.decl.interface ? "any" : cls;
+	}
+
+	/** Every class, file-private ones included. */
+	private allClasses(): ClassInfo[] {
+		return [...this.files.values()].flatMap((file) => fileItems(file).flatMap((item) => (item.kind === "Class" ? this.classInfo(file, item) ?? [] : [])));
+	}
+
+	private inherits(cls: ClassInfo, base: ClassInfo): boolean {
+		const seen = new Set<ClassInfo>();
+		for (let c: ClassInfo | null = cls; c && !seen.has(c); c = this.superclass(c)) {
+			if (c === base) return true;
+			seen.add(c);
+		}
+		return false;
 	}
 
 	/**
@@ -256,7 +406,7 @@ export class Corpus {
 	 */
 	loadDependencies(file: SourceFile): Set<SourceFile> {
 		const deps = new Set<SourceFile>();
-		const work: { code: unknown; file: SourceFile; cls: ClassInfo | null }[] = [];
+		const work: LoadTimeCode[] = [];
 		for (const item of fileItems(file)) {
 			if (item.kind !== "Class") {
 				if (item.kind === "Field") for (const d of item.decl.decls) if (d.init) work.push({ code: d.init, file, cls: null });
@@ -278,50 +428,60 @@ export class Corpus {
 		}
 		const seen = new Set<unknown>();
 		while (work.length) {
-			const { code, file: where, cls } = work.pop()!;
-			if (seen.has(code)) continue;
-			seen.add(code);
-			forEachLoadTimeNode(code, (n) => {
+			const at = work.pop()!;
+			if (seen.has(at.code)) continue;
+			seen.add(at.code);
+			forEachLoadTimeNode(at.code, (n) => {
 				if (n.kind === "Ident") {
-					const def = this.resolve(n.name, where);
+					const def = this.resolve(n.name, at.file);
 					if (def) deps.add(def.file);
 				}
-				else if (n.kind === "New" && n.callee.kind === "Ident") {
-					// Constructing runs the constructors and instance field initializers of the class and its ancestors.
-					for (let k = this.resolveClass(n.callee.name, where); k; k = this.superclass(k)) {
-						for (const m of classMembers(k.decl)) {
-							const isStatic = (m.kind === "Method" || m.kind === "Field") && m.modifiers.some((x) => x.name === "static");
-							if (m.kind === "Method" && m.fn.name?.name === k.name && !m.fn.accessor && m.fn.body) work.push({ code: m.fn.body, file: k.file, cls: k });
-							if (m.kind === "Field" && !isStatic) for (const d of m.decl.decls) if (d.init) work.push({ code: d.init, file: k.file, cls: k });
-						}
-					}
-				}
-				else if (n.kind === "Call" || n.kind === "Member") {
-					// A static method call, a bare call to a static of the class itself, or a static getter read.
-					const target = n.kind === "Call" ? n.callee : n;
-					let owner: ClassInfo | null = null;
-					let name: string | null = null;
-					if (target.kind === "Member" && target.object.kind === "Ident") {
-						owner = this.resolveClass(target.object.name, where);
-						name = target.property.name;
-					}
-					else if (target.kind === "Ident" && cls) {
-						owner = cls;
-						name = target.name;
-					}
-					const m = owner && name ? this.findMember(owner, name) : null;
-					if (m?.static) {
-						for (const def of classMembers(m.owner.decl)) {
-							if (def.kind === "Method" && def.fn.name?.name === m.name && def.fn.body && (def.fn.accessor === "get" || (n.kind === "Call" && !def.fn.accessor))) {
-								work.push({ code: def.fn.body, file: m.owner.file, cls: m.owner });
-							}
-						}
-					}
-				}
+				work.push(...this.codeRunBy(n, at));
 			});
 		}
 		deps.delete(file);
 		return deps;
+	}
+
+	/**
+	 * The code node `n` runs besides its own: the constructors of a class it
+	 * creates, and the static methods and getters it calls or reads.
+	 */
+	private codeRunBy(n: any, at: LoadTimeCode): LoadTimeCode[] {
+		const out: LoadTimeCode[] = [];
+		if (n.kind === "New" && n.callee.kind === "Ident") {
+			// Constructing runs the constructors and instance field initializers of the class and its ancestors.
+			for (let k = this.resolveClass(n.callee.name, at.file); k; k = this.superclass(k)) {
+				for (const m of classMembers(k.decl)) {
+					const isStatic = (m.kind === "Method" || m.kind === "Field") && m.modifiers.some((x) => x.name === "static");
+					if (m.kind === "Method" && m.fn.name?.name === k.name && !m.fn.accessor && m.fn.body) out.push({ code: m.fn.body, file: k.file, cls: k, fn: m.fn });
+					if (m.kind === "Field" && !isStatic) for (const d of m.decl.decls) if (d.init) out.push({ code: d.init, file: k.file, cls: k });
+				}
+			}
+		}
+		else if (n.kind === "Call" || n.kind === "Member") {
+			// A static method call, a bare call to a static of the class itself, or a static getter read.
+			const target = n.kind === "Call" ? n.callee : n;
+			let owner: ClassInfo | null = null;
+			let name: string | null = null;
+			if (target.kind === "Member" && target.object.kind === "Ident") {
+				owner = this.resolveClass(target.object.name, at.file);
+				name = target.property.name;
+			}
+			else if (target.kind === "Ident" && at.cls) {
+				owner = at.cls;
+				name = target.name;
+			}
+			const m = owner && name ? this.findMember(owner, name) : null;
+			if (m?.static) {
+				for (const def of classMembers(m.owner.decl)) {
+					if (def.kind === "Method" && def.fn.name?.name === m.name && def.fn.body && (def.fn.accessor === "get" || (n.kind === "Call" && !def.fn.accessor))) {
+						out.push({ code: def.fn.body, file: m.owner.file, cls: m.owner, fn: def.fn });
+					}
+				}
+			}
+		}
+		return out;
 	}
 
 	/**
@@ -438,6 +598,49 @@ function forEachLoadTimeNode(node: unknown, visit: (n: any) => void): void {
 	if (n.kind === "Function" || n.kind === "FunctionDecl") return;
 	visit(n);
 	for (const value of Object.values(n)) if (value && typeof value === "object") forEachLoadTimeNode(value, visit);
+}
+
+/**
+ * Like forEachLoadTimeNode, but skipping code that `isNull` keeps from
+ * running: in `a && b`, `if (a && b) ...` and `a && b ? ... : ...`, the code
+ * after an operand that is null. The null operand itself isn't visited either.
+ */
+function forEachNodeWhileLoading(node: unknown, isNull: (e: A.Expr) => boolean, visit: (n: any) => void): void {
+	const walk = (x: unknown): void => forEachNodeWhileLoading(x, isNull, visit);
+	const conjuncts = (e: A.Expr): A.Expr[] => (e.kind === "Paren" ? conjuncts(e.expr) : e.kind === "Binary" && e.op === "&&" ? [...conjuncts(e.left), ...conjuncts(e.right)] : [e]);
+	// Visits the operands up to the first null one.
+	const until = (test: A.Expr): void => {
+		for (const e of conjuncts(test)) {
+			if (isNull(e)) return;
+			walk(e);
+		}
+	};
+	if (Array.isArray(node)) {
+		for (const child of node) walk(child);
+		return;
+	}
+	if (!node || typeof node !== "object") return;
+	const n = node as A.Expr | A.Stmt;
+	if (n.kind === "Binary" && n.op === "&&") {
+		until(n);
+		return;
+	}
+	if ((n.kind === "If" || n.kind === "Cond") && conjuncts(n.test).some(isNull)) {
+		until(n.test);
+		walk(n.else);
+		return;
+	}
+	if (n.kind === "Function" || n.kind === "FunctionDecl") return;
+	visit(n);
+	for (const value of Object.values(n)) if (value && typeof value === "object") walk(value);
+}
+
+/** Code that runs at load time, with what its names mean: its file, its class, and the function it's the body of. */
+interface LoadTimeCode {
+	code: unknown;
+	file: SourceFile;
+	cls: ClassInfo | null;
+	fn?: A.FunctionNode;
 }
 
 /** Call `visit` on every object in the syntax tree below `node`, typed loosely since it sees every node kind. */

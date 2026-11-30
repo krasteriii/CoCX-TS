@@ -18,6 +18,7 @@ const SOURCES: Record<string, string> = {
 			private static var _instance:CoC;
 			public static function get instance():CoC { return _instance; }
 			public var saves:Object = { slot: 1 };
+			public var flags:Array = [0, 0, 3];
 			public function CoC() { _instance = this; }
 		}
 	}`,
@@ -66,12 +67,48 @@ const SOURCES: Record<string, string> = {
 		public class PerkType {
 			public static var LIBRARY:Object = {};
 			public var id:String;
-			public function PerkType(id:String) { this.id = id; LIBRARY[id] = this; }
+			public function PerkType(id:String) {
+				if (LIBRARY[id]) CoC_Settings.error("Duplicate perk id " + id);
+				this.id = id;
+				LIBRARY[id] = this;
+			}
 		}
 	}`,
 	"classes/PerkLib.as": `package classes {
 		public class PerkLib {
 			public static const AGILITY:PerkType = new PerkType("agility");
+			public static const SPEED:PerkType = new PerkType("speed");
+			public static const SPEED_AGAIN:PerkType = new PerkType("speed");
+		}
+	}`,
+	// Reads the game only once there is one, so it's safe while loading.
+	"classes/CoC_Settings.as": `package classes {
+		public class CoC_Settings {
+			public static var errors:Array = [];
+			public static function error(description:String):void {
+				errors.push(description);
+				if (CoC.instance && CoC.instance.saves) CoC.instance.saves.lastError = description;
+			}
+		}
+	}`,
+	// A static that reads the game through the constructor it calls, and one that reads that static.
+	"classes/PregnancyStore.as": `package classes {
+		public class PregnancyStore {
+			private var _flag:int;
+			public var type:int;
+			public function PregnancyStore(flag:int) { _flag = flag; update(); }
+			public function update():void { type = CoC.instance.flags[_flag]; }
+		}
+	}`,
+	"classes/Scenes/Farm.as": `package classes.Scenes {
+		import classes.PregnancyStore;
+		public class Farm {
+			public static var pregnancy:PregnancyStore = new PregnancyStore(2);
+		}
+	}`,
+	"classes/Scenes/FarmCorruption.as": `package classes.Scenes {
+		public class FarmCorruption {
+			public static const PREGNANT_AT_START:Boolean = Farm.pregnancy.type > 0;
 		}
 	}`,
 	// An enum filled by a static statement, as in upstream's body parts.
@@ -137,14 +174,23 @@ test("loaded through all.ts, the program runs: bases first, initializers after w
 		assert.equal(game.PerkType.LIBRARY.agility, game.PerkLib.AGILITY);
 		assert.equal(game.Face.Types[game.Face.HUMAN], "HUMAN", "static statements run while loading");
 		assert.equal(game.Inventory.made, 0, "SceneLib's statics wait for first use, as in AS3: there's no game yet");
+		assert.deepEqual(game.CoC_Settings.errors, ["Duplicate perk id speed"], "a read of the game behind a null check runs while loading");
 		new game.CoC();
 		assert.equal(game.SceneLib.inventory.saves.slot, 1, "on first use, after the game started, they run");
 		assert.equal(game.Inventory.made, 1);
 		assert.equal(new game.Bazaar().where(), "camp", "a scene reaches another through SceneLib");
+		assert.equal(game.Farm.pregnancy.type, 3, "a static reading the game through a constructor's call waits too");
+		assert.equal(game.FarmCorruption.PREGNANT_AT_START, true, "and so does one reading that static");
 	}
 	finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("a class waits for first use when anything its statics run reads the game, unless a null check of CoC.instance guards the read", () => {
+	const corpus = new Corpus(Object.entries(SOURCES));
+	const waiting = [...corpus.defs.values()].filter((d) => d.kind === "class" && corpus.initializesOnFirstUse(d)).map((d) => d.fqn);
+	assert.deepEqual(waiting.sort(), ["classes.Scenes.Farm", "classes.Scenes.FarmCorruption", "classes.Scenes.SceneLib"]);
 });
 
 test("the entry point has to load all.ts first: entering through a base class's own file fails", async () => {
