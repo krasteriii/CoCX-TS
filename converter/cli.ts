@@ -6,15 +6,17 @@
  *   node converter/cli.ts parse <upstream>
  *       Parse every .as file and list the ones that fail.
  *
- *   node converter/cli.ts convert <upstream> [--out <dir>] [<file.as> ...]
+ *   node converter/cli.ts convert <upstream> [--out <dir>] [--all] [<file.as> ...]
  *       Convert the given files (paths under classes/, such as
- *       classes/Scenes/Places/Bazaar.as), or all of them, into <dir>
- *       (default build/converted) and summarize what couldn't be converted.
+ *       classes/Scenes/Places/Bazaar.as) into <dir> (default build/converted)
+ *       and summarize what couldn't be converted. With no files given, it
+ *       converts the files the game builds: those reachable from CoC.as.
+ *       --all converts every file instead, including unused ones.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
-import { loadUpstream } from "./corpus.ts";
+import { ENTRY_POINT, loadUpstream } from "./corpus.ts";
 import { convertFile, type Converted } from "./emit.ts";
 
 function parseCommand(upstream: string): number {
@@ -29,13 +31,23 @@ function parseCommand(upstream: string): number {
 
 function convertCommand(upstream: string, args: string[]): number {
 	let out = "build/converted";
+	let all = false;
 	const only: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		if (args[i] === "--out") out = args[++i];
+		else if (args[i] === "--all") all = true;
 		else only.push(args[i].replaceAll("\\", "/"));
 	}
+	// An empty --out would write converted files over the working directory.
+	if (!out) fail("--out needs a folder");
 	const corpus = loadUpstream(upstream);
-	const files = only.length ? only.map((p) => corpus.files.get(p) ?? fail(`No parsed file ${p}`)) : [...corpus.files.values()];
+	let files = [...corpus.files.values()];
+	if (only.length) files = only.map((p) => corpus.files.get(p) ?? fail(`No parsed file ${p}`));
+	else if (!all) {
+		const reachable = corpus.reachableFrom(ENTRY_POINT);
+		console.log(`${reachable.size} of ${files.length} parsed files are reachable from ${ENTRY_POINT}; the other ${files.length - reachable.size} are unused (--all includes them)`);
+		files = files.filter((f) => reachable.has(f));
+	}
 	const results: Converted[] = [];
 	const invalid: string[] = [];
 	for (const file of files) {

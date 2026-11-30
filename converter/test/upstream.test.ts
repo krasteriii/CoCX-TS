@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { loadUpstream, type Corpus } from "../corpus.ts";
+import { ENTRY_POINT, loadUpstream, type Corpus } from "../corpus.ts";
 import { convertFile } from "../emit.ts";
 import { tokenize } from "../lexer.ts";
 
@@ -33,6 +33,22 @@ const BROKEN_UPSTREAM = [
 test("every upstream file parses except the known-broken unused ones", { skip }, () => {
 	assert.deepEqual(corpus().parseErrors.map((e) => e.path).sort(), BROKEN_UPSTREAM);
 	assert.ok(corpus().files.size > 2000);
+});
+
+test("the files reachable from CoC.as are the game, without the unused ones", { skip }, () => {
+	const reachable = corpus().reachableFrom(ENTRY_POINT);
+	const paths = new Set([...reachable].map((f) => f.path));
+	assert.ok(paths.has("classes/Scenes/Places/Bazaar.as"));
+	assert.ok(paths.has("classes/Scenes/Places/Bazaar/Roxanne.as"), "reached through a field's type");
+	assert.ok(!paths.has("classes/Scenes/NPCs/Preggocolypse.as"), "a scratch file of loose functions");
+	assert.ok(![...paths].some((p) => p.includes("/MonsterSummons/")), "the unfinished summons package");
+	// The broken files never got indexed, so references to them can't be followed. Make sure
+	// nothing the game builds names one of their classes, imported or from the same package.
+	const brokenClasses = new Set(BROKEN_UPSTREAM.map((p) => p.slice(p.lastIndexOf("/") + 1, -".as".length)));
+	for (const f of reachable) {
+		const used = tokenize(f.src).find((t) => t.type === "name" && brokenClasses.has(t.value));
+		assert.equal(used, undefined, `${f.path} uses ${used?.value}, which doesn't parse`);
+	}
 });
 
 // The six methods ported by hand in src/ must come out of the converter the

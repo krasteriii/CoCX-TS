@@ -167,6 +167,62 @@ export class Corpus {
 		}
 		return null;
 	}
+
+	/**
+	 * The other files `file` refers to: through names in code, type annotations,
+	 * base classes and interfaces, and single-class imports. Wildcard imports
+	 * don't count. Local variables aren't told apart from definitions, so a
+	 * local that shares a class's name over-counts, which only ever adds files.
+	 */
+	dependencies(file: SourceFile): Set<SourceFile> {
+		const deps = new Set<SourceFile>();
+		const add = (name: string): void => {
+			const def = this.resolve(name, file);
+			if (def && def.file !== file) deps.add(def.file);
+		};
+		forEachNode(file.program, (n) => {
+			if (n.kind === "Ident") add(n.name);
+			else if (n.kind === "Import" && !n.name.endsWith(".*")) add(n.name);
+			// Type references are the only nodes with a name and type arguments.
+			else if (n.kind === undefined && typeof n.name === "string" && Array.isArray(n.args)) add(n.name);
+		});
+		return deps;
+	}
+
+	/**
+	 * Files reachable from `entry` by following dependencies. The Flex
+	 * compiler builds only classes reachable from the main class, so these are
+	 * the files the game is made of; the rest is unused, and some of it doesn't
+	 * even compile.
+	 */
+	reachableFrom(entry: string): Set<SourceFile> {
+		const start = this.files.get(entry);
+		if (!start) throw new Error(`No parsed file ${entry}`);
+		const seen = new Set<SourceFile>([start]);
+		const queue = [start];
+		while (queue.length) {
+			for (const dep of this.dependencies(queue.pop()!)) {
+				if (seen.has(dep)) continue;
+				seen.add(dep);
+				queue.push(dep);
+			}
+		}
+		return seen;
+	}
+}
+
+/** The game's entry point: the document class upstream's build compiles. */
+export const ENTRY_POINT = "classes/CoC.as";
+
+/** Call `visit` on every object in the syntax tree below `node`, typed loosely since it sees every node kind. */
+function forEachNode(node: unknown, visit: (n: any) => void): void {
+	if (Array.isArray(node)) {
+		for (const child of node) forEachNode(child, visit);
+		return;
+	}
+	if (!node || typeof node !== "object") return;
+	visit(node);
+	for (const value of Object.values(node)) if (value && typeof value === "object") forEachNode(value, visit);
 }
 
 function addMembers(cls: ClassInfo, m: A.Definition): void {
