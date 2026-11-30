@@ -1,0 +1,61 @@
+== start (seed 7)
+<b>Day 1, 12:00</b>
+
+You're at your camp. In this prototype, exploring always leads to the plains and the travelling bazaar.
+{buttons: 0:Explore}
+
+== [Explore]
+Warm, earthy breezes drift by as you explore the wind-blown grasses of the plains.  Though it seems you can see for miles, with the grasses subtly shifting between a few feet and over a dozen feet tall, it's impossible to tell what you'll stumble into next.  You trust your ears and your nose as much as your oft-blocked vision at this point, and before long you catch a whiff of blackened meat and aromatic spices.  There's some kind of camp not far away!
+
+You raise your fists and cautiously creep through the towering vegetation, trying not to give your position away until you've ascertained just what type of people inhabit this camp.  Bright light flickers through the grass in front of you, and you part it to peek from between the blowing stalks.  There's a ring of brightly colored wagons set up here, with a tall, picketed fence erected around them.  Smoke curls up from the camp's center, twisting in the air like a viper in the grass.  Each of the wagons appears to be expanded, deployed into a small, self-contained structure.  Clearly this is some kind of traveling caravan or bazaar.
+
+There's only one gap in the fence – a narrow gate watched by a ten-foot tall man with red skin and a pale, almost sky-blue turban.  He has a pair of scimitars that hang from a simple, leather belt.  The crimson-skinned man's clothing is a simple tunic and loose-fitting pants, but neither can conceal his obviously well-muscled frame.  He looks alert and attentive – a good sign since demons would have little need to post guards.
+
+Do you approach?
+{buttons: 0:Yes | 1:No}
+
+== [Yes]
+You step from concealment and walk up to the strange man, calling out in greeting.  He folds his arms across his chest and looks you up and down, peering at you with intense, black eyes.  They aren't solid onyx, but his irises are just as dark as the seemingly bottomless depths of his pupils.  His appraising gaze watches you, unblinking as second after second ticks by.  Just when you start to wonder if he speaks your language, he interrupts you by saying, "<i>Leave at once.  You are not yet ready for the wonders of the Bazaar.</i>"
+{buttons: 1:FIGHT! | 3:Leave}
+
+== [FIGHT!]
+You ready your fists and assume a combat stance! He grabs his dual scimitars! It's a fight!
+
+<b>You are fighting the guard.</b> Combat isn't part of this prototype, so choose how it ends.
+{buttons: 0:Win | 1:Lose}
+
+== [Win]
+You manage to knock the guard off his feet. With the guard unconscious, you manage to check for loot before you head in.
+{buttons: 0:Next}
+
+== [Next]
+With the gatekeeper defeated, you walk right past the unconscious guard and enter...
+{buttons: 0:Next}
+
+== [Next]
+<i>The griping demons' conversation isn't part of this prototype.</i>
+{buttons: 0:Next}
+
+== [Next]
+You breeze past the crimson guard and enter the interior of the Bizarre Bazaar.  The ground is hard-packed, trampled as if walked over by hundreds of hooves, paws, and feet.  A massive bonfire rages in the center of the clearing, crackling and popping as it consumes its fuel gluttonously.  Surrounding the blazing behemoth are tiny, wheeled food-carts with vendors hawking everything from sausage to something called a 'marshmallow'.  Huge wagons ring the clearing, many set up to display exotic wares or services.  You can see everything from dancing centaurs to demons browsing the wares, but it seems an uneasy truce of sorts reigns here.  Then again, maybe the demons have just not had the chance to openly attack this place yet.
+
+One of the wagons proudly proclaims itself to be "Greta's Garments," though both 'G's are emphasized with cute, stylized devil horns, and the 'S' is shaped in the form of a spaded, demonic tail.  Obviously it must some kind of clothing shop.
+{buttons: 0:Shops | 1:Tent | 2:Food Tent | 7:Demon | 8:Lizans | 10:??? | 14:Leave}
+
+== [Leave]
+<b>Day 1, 13:00</b>
+
+You're at your camp. In this prototype, exploring always leads to the plains and the travelling bazaar.
+{buttons: 0:Explore}
+
+== [Explore]
+Once again you smell a campfire through the tall grass, and as you close the distance you hear the familiar sounds of the traveling bazaar.  You peek through the weeds and behold the caravan's gate-keeper - a red-skinned, muscular giant of a man.
+
+Do you approach?
+{buttons: 0:Yes | 1:No}
+
+== [No]
+<b>Day 1, 14:00</b>
+
+You're at your camp. In this prototype, exploring always leads to the plains and the travelling bazaar.
+{buttons: 0:Explore}

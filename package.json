@@ -1,0 +1,18 @@
+{
+  "name": "cocx-ts",
+  "version": "0.0.0",
+  "private": true,
+  "description": "CoCX ported from ActionScript 3 to TypeScript.",
+  "type": "module",
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc",
+    "dev": "node serve.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}
