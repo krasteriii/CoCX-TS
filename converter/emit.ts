@@ -92,11 +92,13 @@ const JS_GLOBALS = new Set([
  * them into strings. Its reads and writes are rewritten; see dictionaryWrite.
  * shortcut: a Map keeps 1 and "1" apart, where AS3 makes them one entry. Each upstream Dictionary
  * uses keys of one type; one that mixes them needs a Map subclass that normalizes keys as AS3 does.
+ * flash.events.Event, as a type only, is the browser's Event, which has the same `type`, `target` and
+ * `preventDefault()`. Its values, such as `Event.COMPLETE` and `new Event(...)`, belong to platform code and are reported.
  */
 const TYPE_NAMES = new Map([
 	["*", "any"], ["void", "void"], ["Number", "number"], ["Boolean", "boolean"], ["String", "string"],
 	["Object", "any"], ["Array", "any[]"], ["Function", "Function"], ["Class", "any"], ["Date", "Date"],
-	["RegExp", "RegExp"], ["Error", "Error"], ["Dictionary", "Map<any, any>"],
+	["RegExp", "RegExp"], ["Error", "Error"], ["Dictionary", "Map<any, any>"], ["Event", "Event"],
 ]);
 
 const BUILTIN_TYPES = new Set(["int", "uint", "Number", "Boolean", "String", "Object", "Array", "Function", "Class", "*", "void", "Date", "RegExp", "Error", "Dictionary", "XML", "XMLList"]);

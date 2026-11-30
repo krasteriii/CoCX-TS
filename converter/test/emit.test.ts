@@ -963,6 +963,27 @@ test("flash.system.Security becomes the runtime helper", async (t) => {
 	assert.equal(Sandbox.readsLocalFiles(), false, "a page on a web server doesn't send a request for every image name");
 });
 
+test("flash.events.Event as a type is the browser's Event, and as a value it's still reported", () => {
+	// IncludeStmt's callback for CoCLoader.loadText, and the CoCLoader code that calls it.
+	const sources: [string, string][] = [["classes/Loads.as", `package classes {
+	import flash.events.Event;
+
+	public class Loads {
+		public static function onText(success:Boolean, content:*, event:Event):void {}
+
+		public static function done():String {
+			onText(true, "", new Event("complete"));
+			return Event.COMPLETE;
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const loads = convertFile(corpus, corpus.files.get("classes/Loads.as")!);
+	has(`static onText(success:boolean, content:any, event:Event):void {}`, loads);
+	assert.doesNotMatch(loads.code, /import[^\n]*\bEvent\b/, "the global Event needs no import");
+	assert.deepEqual(loads.diagnostics.map((d) => [d.line, d.message]), [[8, 'Unknown name "Event"'], [9, 'Unknown name "Event"']]);
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);
