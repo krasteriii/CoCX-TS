@@ -88,6 +88,23 @@ const SOURCES: Record<string, string> = {
 			EnumValue.add(Types, HUMAN, "HUMAN");
 		}
 	}`,
+	// A class registering an interface that extends another. Alphabetically Ability comes first.
+	"classes/internals/Jsonable.as": `package classes.internals {
+		public interface Jsonable {
+			function saveToObject():Object;
+		}
+	}`,
+	"classes/internals/SaveableState.as": `package classes.internals {
+		public interface SaveableState extends Jsonable {}
+	}`,
+	"classes/Ability.as": `package classes {
+		import classes.internals.Jsonable;
+		import classes.internals.SaveableState;
+		public class Ability implements SaveableState {
+			public function saveToObject():Object { return {}; }
+			public static function saveable(o:*):Boolean { return o is Jsonable; }
+		}
+	}`,
 };
 
 /** Convert SOURCES into a new temp folder next to a copy of the runtime helpers. */
@@ -113,7 +130,10 @@ test("loaded through all.ts, the program runs: bases first, initializers after w
 		const corpus = new Corpus(Object.entries(SOURCES));
 		const order = loadOrderModule(corpus, corpus.files.values());
 		assert.ok(order.indexOf("PerkType.ts") < order.indexOf("PerkLib.ts"), "PerkType loads before the library that registers into it");
+		assert.ok(order.indexOf("SaveableState.ts") < order.indexOf("Ability.ts"), "interfaces load before the classes that implement them");
 		const game = await load(dir, LOAD_ORDER_MODULE);
+		assert.equal(game.Ability.saveable(new game.Ability()), true, "is checks an interface through its sub-interface");
+		assert.equal(game.Ability.saveable(new game.EnumValue()), false);
 		assert.equal(game.PerkType.LIBRARY.agility, game.PerkLib.AGILITY);
 		assert.equal(game.Face.Types[game.Face.HUMAN], "HUMAN", "static statements run while loading");
 		assert.equal(game.Inventory.made, 0, "SceneLib's statics wait for first use, as in AS3: there's no game yet");

@@ -4,7 +4,7 @@ CoCX by Fenoxo, Ormael, aimozg, Amygdala, Cmacleod42, Enterprise2001, Fake-Name,
 **Status:** two parts so far.
 
 - **A hand port of one scene.** The Bizarre Bazaar entrance from upstream's `classes/classes/Scenes/Places/Bazaar.as` is ported by hand, along with the smallest engine needed to play it. It runs in a browser page and headlessly in tests. Camp, exploration, combat and the NPCs the Bazaar links to are placeholders that keep the method names the scene calls.
-- **The start of an AS3-to-TypeScript converter** that you can re-run on upstream's code (see [The converter](#the-converter)). The game is built from the 1,840 upstream files reachable from `CoC.as`. The converter parses all of them, and 94.6% convert with nothing left to fix by hand. On the six Bazaar methods ported by hand, its output matches the hand port token for token.
+- **The start of an AS3-to-TypeScript converter** that you can re-run on upstream's code (see [The converter](#the-converter)). The game is built from the 1,840 upstream files reachable from `CoC.as`. The converter parses all of them, and 95.3% convert with nothing left to fix by hand. On the six Bazaar methods ported by hand, its output matches the hand port token for token.
 
 ## Running it
 
@@ -45,7 +45,7 @@ $env:COCX_UPSTREAM = "C:\path\to\CoCX"; npm test
 | `src/classes/EngineCore.ts` | The text pane and 15 buttons, held as plain data. `addButton` keeps the AS3 signature and argument rules. |
 | `src/classes/BaseContent.ts` | Base class for scenes, and `bindAllMethods`, which keeps `this` on methods passed as callbacks. |
 | `src/classes/Parser/Parser.ts` | The three `[tags]` this scene uses. |
-| `src/as3/` | Helpers that restore AS3 behaviour: `int`/`uint` coercion, the `DefaultDict` flags table, a seedable `rand`, the `is`, `as`, `for each`, `trace` and `CONFIG::` replacements that converted code calls, and `lazy`/`initOnFirstUse` for statics that keep AS3's first-use timing. |
+| `src/as3/` | Helpers that restore AS3 behaviour: `int`/`uint` coercion, the `DefaultDict` flags table, a seedable `rand`, the `is`, `as`, `for each`, `trace` and `CONFIG::` replacements that converted code calls, runtime interfaces for `is` and `as`, and `lazy`/`initOnFirstUse` for statics that keep AS3's first-use timing. |
 | `src/boot.ts` | Builds the scene singletons in a fixed order at startup. |
 | `src/ui/` | The HTML view that replaces `coc/view` and the bit101 components. |
 | `test/` | Headless playthroughs, plus `golden/bazaar-entrance.txt`, a recorded run with seed 7. |
@@ -71,6 +71,7 @@ It edits each file's original text instead of re-printing it, so comments, strin
 - Values stored into `int`/`uint` variables, fields, parameters and return values are wrapped in `int()`/`uint()` unless their declared type already matches.
 - Variables without a starting value get AS3's default (`0`, `NaN`, `false` or `null`), set once per call even when declared inside a loop.
 - `is`, `as` and `for each` use small runtime helpers.
+- **Interfaces** exist at runtime too, because `x is IDynamicItem` checks them and TypeScript interfaces disappear when types are stripped. Each interface file also exports `const IDynamicItem = defineInterface("IDynamicItem", ...bases)`. Each implementing class ends with `static { implementInterfaces(Cls, ...) }`, which marks its prototype, so subclasses and base interfaces count as in AS3. The load order puts interfaces before the classes that implement them.
 - Function expressions become arrow functions so they keep the instance. Nested `function` helpers stay hoisted and reach members through `self`.
 - Smaller fixes: `Vector.<T>` becomes arrays, `CONFIG::` flags are checked at runtime, numbers like `010` become `10`, and local names that strict mode reserves get a trailing `_`.
 - **Load order.** Upstream's imports form cycles (`BaseContent → SceneLib → Camp → BaseContent`). With direct ES imports, a subclass could load before its base class and fail with "Cannot access 'BaseContent' before initialization". So `convert` writes `all.ts`, which re-exports every game class, and every converted file imports game classes from it. That makes its order the order modules load. Each file comes after its base class and after whatever its static initializers and static statements use while loading, followed into the constructors and static methods they call. Those dependencies form no cycles across the 1,840 files. The program's entry point must import `all.ts` first.

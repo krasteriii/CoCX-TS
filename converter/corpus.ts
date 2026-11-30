@@ -249,7 +249,7 @@ export class Corpus {
 
 	/**
 	 * The other files that must finish loading before `file` can: the base
-	 * classes it extends, and whatever its load-time code uses, followed into
+	 * classes and interfaces it extends or implements, and whatever its load-time code uses, followed into
 	 * the constructors, static methods and static getters that code calls.
 	 * Load-time code is static initializers, static statements and file-level
 	 * code, except the initializers of classes that initialize on first use.
@@ -265,11 +265,10 @@ export class Corpus {
 			}
 			const cls = this.classInfo(file, item);
 			if (!cls) continue;
-			if (!item.interface) {
-				for (const t of item.extends) {
-					const base = this.resolve(t.name, file);
-					if (base) deps.add(base.file);
-				}
+			// Interfaces too: defineInterface and implementInterfaces read them while loading.
+			for (const t of [...item.extends, ...item.implements]) {
+				const base = this.resolve(t.name, file);
+				if (base) deps.add(base.file);
 			}
 			const firstUse = this.initializesOnFirstUse(cls);
 			for (const init of staticInitializers(item)) {

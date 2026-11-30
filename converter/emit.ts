@@ -27,7 +27,8 @@ const COERCE = "as3/coerce.ts";
 const BUILTINS = "as3/builtins.ts";
 const HELPERS = new Map([
 	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["eachValue", BUILTINS],
-	["trace", BUILTINS], ["CONFIG", BUILTINS], ["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"],
+	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS],
+	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
@@ -243,8 +244,7 @@ class Emitter {
 	/** Game definitions are imported from all.ts, never from their own file; see loadOrderModule. */
 	private useDef(def: Def, mode: "value" | "type"): void {
 		if (def.file === this.file) return;
-		// An interface has no runtime value to import; a value use of one is reported where it happens.
-		this.useModule(LOAD_ORDER_MODULE, def.name, isInterface(def) ? "type" : mode, this.corpus.exportName(def));
+		this.useModule(LOAD_ORDER_MODULE, def.name, mode, this.corpus.exportName(def));
 	}
 
 	private useHelper(name: string, mode: "value" | "type" = "value"): string {
@@ -403,32 +403,56 @@ class Emitter {
 		this.attributes(c);
 		const headStart = c.modifiers[0]?.start ?? c.keyword.start;
 		this.edits.replace(headStart, c.keyword.end, `${inPackage ? "export " : ""}${c.interface ? "interface" : "class"}`);
+		// Interfaces are values too, for `is` and `as`: see defineInterface in src/as3/builtins.ts.
+		const bases: string[] = [];
 		for (const t of c.extends) {
 			const def = this.corpus.resolve(t.name, this.file);
 			if (def?.kind === "class") {
-				this.useDef(def, c.interface ? "type" : "value");
+				this.useDef(def, "value");
 				this.edits.replace(t.start, t.end, def.name);
+				bases.push(def.name);
 			}
 			else this.diag(t.start, `Unknown base class "${t.name}"`);
 		}
-		for (const t of c.implements) this.replaceType(t);
+		const implemented: string[] = [];
+		for (const t of c.implements) {
+			this.replaceType(t);
+			const def = this.corpus.resolve(t.name, this.file);
+			if (def && isInterface(def)) {
+				this.useDef(def, "value");
+				implemented.push(def.name);
+			}
+		}
 		for (const m of c.members) {
 			if (c.interface && m.kind === "Method") this.interfaceMethod(m);
 			else this.definition(m, info, true);
 		}
-		if (info && !c.interface && this.corpus.initializesOnFirstUse(info)) this.firstUseBlock(c, info);
+		if (c.interface) {
+			const lineStart = this.src.lastIndexOf("\n", headStart - 1) + 1;
+			const indent = /^[ \t]*/.exec(this.src.slice(lineStart))![0];
+			const args = [JSON.stringify(c.name.name), ...bases].join(", ");
+			this.edits.insert(c.end, `${this.eol()}${indent}${inPackage ? "export " : ""}const ${c.name.name} = ${this.useHelper("defineInterface")}(${args});`);
+		}
+		if (implemented.length) this.staticBlock(c, `${this.useHelper("implementInterfaces")}(${c.name.name}, ${implemented.join(", ")});`);
+		if (info && !c.interface && this.corpus.initializesOnFirstUse(info)) this.staticBlock(c, `${this.useHelper("initOnFirstUse")}(${info.name});`);
 	}
 
-	/** `static { initOnFirstUse(X); }` as the class body's last line; see src/as3/statics.ts. */
-	private firstUseBlock(c: A.ClassDecl, info: ClassInfo): void {
+	private eol(): string {
+		return this.src.includes("\r\n") ? "\r\n" : "\n";
+	}
+
+	/**
+	 * `static { code }` as the class body's last line. Used for
+	 * `initOnFirstUse(X)` (see src/as3/statics.ts) and `implementInterfaces(X, ...)`.
+	 */
+	private staticBlock(c: A.ClassDecl, code: string): void {
 		const src = this.src;
-		const text = `static { ${this.useHelper("initOnFirstUse")}(${info.name}); }`;
+		const text = `static { ${code} }`;
 		const lineStart = src.lastIndexOf("\n", c.bodyEnd - 1) + 1;
 		const firstMember = c.members[0];
 		const memberLine = firstMember ? src.lastIndexOf("\n", firstMember.start - 1) + 1 : lineStart;
 		const indent = /^[ \t]*/.exec(src.slice(memberLine))![0];
-		const eol = src.includes("\r\n") ? "\r\n" : "\n";
-		if (/^\s*$/.test(src.slice(lineStart, c.bodyEnd))) this.edits.insert(lineStart, indent + text + eol);
+		if (/^\s*$/.test(src.slice(lineStart, c.bodyEnd))) this.edits.insert(lineStart, indent + text + this.eol());
 		else this.edits.insert(c.bodyEnd, ` ${text} `);
 	}
 
@@ -872,12 +896,6 @@ class Emitter {
 	private isAs(e: A.Binary, ctx: Ctx): void {
 		this.expr(e.left, ctx);
 		this.expr(e.right, ctx);
-		if (e.right.kind === "Ident") {
-			const def = this.corpus.resolve(e.right.name, this.file);
-			if (def?.kind === "class" && def.decl.interface) {
-				this.diag(e.start, `"${e.op}" with interface ${def.name} needs a runtime interface check`);
-			}
-		}
 		const left = this.edits.take(this.src, e.left.start, e.left.end);
 		const right = this.edits.take(this.src, e.right.start, e.right.end);
 		const helper = this.useHelper(e.op === "is" ? "isType" : "asType");
@@ -1116,8 +1134,8 @@ export function loadOrderModule(corpus: Corpus, files: Iterable<SourceFile>): st
 		"// Generated by the AS3 converter (converter/emit.ts, loadOrderModule). Don't edit by hand.",
 		"//",
 		"// Every converted module imports game classes from here, so this list is the order",
-		"// they load in: each file comes after its base class and after whatever its static",
-		"// initializers use while loading (Corpus.loadOrder in converter/corpus.ts).",
+		"// they load in: each file comes after its base class, the interfaces it implements, and",
+		"// whatever its static initializers use while loading (Corpus.loadOrder in converter/corpus.ts).",
 		"// The program's entry point must import this module before any other game module.",
 	];
 	const defsByFile = new Map<SourceFile, Def[]>();
@@ -1125,13 +1143,8 @@ export function loadOrderModule(corpus: Corpus, files: Iterable<SourceFile>): st
 	for (const file of corpus.loadOrder(files)) {
 		const path = "./" + file.path.replace(/\.as$/, ".ts");
 		const defs = defsByFile.get(file) ?? [];
-		const list = (ds: Def[]): string => ds.map((d) => (corpus.exportName(d) === d.name ? d.name : `${d.name} as ${corpus.exportName(d)}`)).join(", ");
-		// Interfaces have no runtime value, so they're re-exported as types, which erase completely.
-		const values = defs.filter((d) => !isInterface(d));
-		const types = defs.filter(isInterface);
-		if (values.length) lines.push(`export { ${list(values)} } from "${path}";`);
-		if (types.length) lines.push(`export type { ${list(types)} } from "${path}";`);
-		if (!defs.length) lines.push(`import "${path}";`);
+		const list = defs.map((d) => (corpus.exportName(d) === d.name ? d.name : `${d.name} as ${corpus.exportName(d)}`)).join(", ");
+		lines.push(defs.length ? `export { ${list} } from "${path}";` : `import "${path}";`);
 	}
 	return lines.join("\n") + "\n";
 }

@@ -1,7 +1,7 @@
 // AS3 behaviours that JavaScript doesn't have, and the helpers that restore them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asType, eachValue, isType } from "../src/as3/builtins.ts";
+import { asType, defineInterface, eachValue, implementInterfaces, isType } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
 import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
@@ -87,6 +87,27 @@ test("isType and asType follow AS3's is and as, including int and uint", () => {
 	assert.equal(isType(null, Object), false, "null is not an Object in AS3");
 	assert.equal(asType(cat, Animal), cat);
 	assert.equal(asType(new Animal(), Cat), null);
+});
+
+test("isType and asType check AS3 interfaces, their bases, and subclasses of implementers", () => {
+	const Jsonable = defineInterface("Jsonable");
+	const SaveableState = defineInterface("SaveableState", Jsonable);
+	const Encounter = defineInterface("Encounter");
+	class Stat {
+		static { implementInterfaces(Stat, SaveableState); }
+	}
+	class BuffStat extends Stat {}
+	assert.equal(isType(new Stat(), SaveableState), true);
+	assert.equal(isType(new Stat(), Jsonable), true, "implementing an interface implements its bases");
+	assert.equal(isType(new BuffStat(), Jsonable), true, "subclasses inherit what their base implements");
+	assert.equal(isType(new Stat(), Encounter), false);
+	assert.equal(isType({}, Jsonable), false);
+	assert.equal(isType(() => {}, Encounter), false);
+	assert.equal(isType(3, Jsonable), false);
+	assert.equal(isType(null, Jsonable), false);
+	const stat = new BuffStat();
+	assert.equal(asType(stat, Jsonable), stat);
+	assert.equal(asType(stat, Encounter), null);
 });
 
 test("eachValue visits what AS3 for each visits", () => {
