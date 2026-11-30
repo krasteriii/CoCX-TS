@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { ENTRY_POINT, loadUpstream, type Corpus } from "../corpus.ts";
+import { ENTRY_POINT, loadUpstream, type Corpus, type SourceFile } from "../corpus.ts";
 import { convertFile } from "../emit.ts";
 import { tokenize } from "../lexer.ts";
 import { Keyboard } from "../../src/as3/builtins.ts";
@@ -259,6 +259,26 @@ test("GamedataExporter, which saves its export as a file, converts with nothing 
 		if (!/\bFileReference\b/.test(file.src)) continue;
 		for (const d of convertFile(corpus(), file).diagnostics) if (/"FileReference"/.test(d.message)) left.push(`${file.path}:${d.line} ${d.message}`);
 	}
+	assert.deepEqual(left, []);
+});
+
+test("CockTypesEnum, which loads each cock in a save, converts, and no file the game builds still calls a class without new", { skip }, () => {
+	assert.deepEqual(convertFile(corpus(), corpus().files.get("classes/CockTypesEnum.as")!).diagnostics, []);
+	// AS3's cast `Foo(x)`: a class name called, not after `new`, `.` or `function`. FileReference is the one helper class upstream casts to.
+	const castsIn = (file: SourceFile, code: string): string[] => {
+		const tokens = tokenize(code);
+		return tokens.flatMap((t, i) => t.type === "name" && tokens[i + 1]?.value === "(" && !["new", ".", "function"].includes(tokens[i - 1]?.value)
+			&& (corpus().resolveClass(t.value, file) || t.value === "FileReference") ? [`${file.path} ${t.value}`] : []);
+	};
+	const left: string[] = [];
+	let found = 0;
+	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
+		const casts = castsIn(file, file.src);
+		if (!casts.length) continue;
+		found += casts.length;
+		left.push(...castsIn(file, convertFile(corpus(), file).code));
+	}
+	assert.equal(found, 7,"CockTypesEnum's two, Saves' FileReference, MainView's ComboBox and List's three ListItems");
 	assert.deepEqual(left, []);
 });
 

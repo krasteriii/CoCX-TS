@@ -1157,6 +1157,33 @@ test("flash.events.Event as a type is the browser's Event, and as a value it's s
 	assert.deepEqual(loads.diagnostics.map((d) => [d.line, d.message]), [[8, 'Unknown name "Event"'], [9, 'Unknown name "Event"']]);
 });
 
+test("a cast like Kind(x) checks the type, since JavaScript can't call a class without new", async () => {
+	// The shapes of CockTypesEnum.ParseConstantByIndex and Saves.onFileLoaded.
+	const sources: [string, string][] = [["classes/Kind.as", `package classes {
+	import flash.net.FileReference;
+
+	public class Kind {
+		public static function of(value:*):Kind { return Kind(value); }
+		public static function file(target:Object):FileReference { return FileReference(target); }
+		public static function fail(text:String):void { throw Error(text); }
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const kind = convertFile(corpus, corpus.files.get("classes/Kind.as")!);
+	assert.deepEqual(kind.diagnostics, []);
+	has("return cast(value, Kind);", kind);
+	has("return cast(target, FileReference);", kind);
+	has("throw Error(text);", kind);
+	const js = stripTypeScriptTypes(kind.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Kind } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	assert.equal(Kind.of(null), null);
+	assert.equal(Kind.of(undefined), null);
+	const k = new Kind();
+	assert.equal(Kind.of(k), k);
+	assert.throws(() => Kind.of("3"), { name: "TypeError", message: "Error #1034: Type Coercion failed: cannot convert 3 to Kind." });
+	assert.throws(() => Kind.file(k), TypeError);
+});
+
 test("names it can't resolve are reported with their position", () => {
 	assert.deepEqual(room.diagnostics.map((d) => d.message), ['Unknown name "mystery"']);
 	assert.equal(room.diagnostics[0].line, 22);
