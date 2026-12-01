@@ -71,12 +71,15 @@ export function embed(source: string, attributes: Readonly<Record<string, string
 }
 
 /**
- * Reads every file `[Embed]` names, as the SWF had them built in, so the game must call it once its classes have loaded
- * and before it creates any asset. `read` gets a path in the upstream checkout and returns the file's bytes; images
- * are decoded by the browser, and fonts are given to it under their fontName for text fields to use.
+ * Reads the files `[Embed]` names, as the SWF had them built in, so the game must call it before it creates any asset:
+ * by default those of the classes loaded so far, or `files`, the list `convert` writes to embedded.ts, before the
+ * classes load, as CoCLoader creates assets while its class loads. `read` gets a path in the upstream checkout and
+ * returns the file's bytes; images are decoded by the browser, and fonts are given to it under their fontName for text
+ * fields to use.
  */
-export async function loadEmbeddedFiles(read: (path: string) => Promise<Uint8Array<ArrayBuffer>>): Promise<void> {
-	await Promise.all([...embeddedSources].map(async ([source, attributes]) => {
+export async function loadEmbeddedFiles(read: (path: string) => Promise<Uint8Array<ArrayBuffer>>,
+	files: Iterable<[string, Readonly<Record<string, string>>]> = embeddedSources): Promise<void> {
+	await Promise.all([...files].map(async ([source, attributes]) => {
 		const bytes = await read(source);
 		const kind = embedKind(source, attributes);
 		if (kind === "image") {

@@ -435,6 +435,12 @@ test("[Embed] assets are Flex's asset classes: a Font for a font, a Bitmap for a
 	assert.ok(new Aiko() instanceof Bitmap);
 	assert.equal((new Aiko() as Bitmap).bitmapData, null, "until loaded, as headless runs leave it");
 	assert.equal(Aiko.source, "res/sprites/aiko.png");
+
+	// A page reads the list embedded.ts gives before the classes load, so an asset created while its class loads, as
+	// CoCLoader's are, has its file.
+	await loadEmbeddedFiles(async () => new TextEncoder().encode("<coc/>"), [["content/coc.xml", { mimeType: "application/octet-stream" }]]);
+	const Coc = embed("content/coc.xml", { mimeType: "application/octet-stream" });
+	assert.equal(String(new Coc()), "<coc/>");
 });
 
 test("bindMethods keeps each method's instance, once per instance, as AS3's method closures do", () => {

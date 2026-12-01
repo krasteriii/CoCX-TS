@@ -721,7 +721,7 @@ export function isConstantInit(e: A.Expr): boolean {
 }
 
 /** A class's members, with CONFIG:: blocks flattened. */
-function classMembers(decl: A.ClassDecl): A.Definition[] {
+export function classMembers(decl: A.ClassDecl): A.Definition[] {
 	const out: A.Definition[] = [];
 	const add = (ms: A.Definition[]): void => {
 		for (const m of ms) {

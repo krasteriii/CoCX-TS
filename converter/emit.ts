@@ -6,7 +6,7 @@
  */
 import { posix } from "node:path";
 import type * as A from "./ast.ts";
-import { isConstantInit, isSuperCall, type ClassInfo, type Corpus, type Def, type MemberInfo, type SourceFile } from "./corpus.ts";
+import { classMembers, isConstantInit, isSuperCall, type ClassInfo, type Corpus, type Def, type MemberInfo, type SourceFile } from "./corpus.ts";
 import { lineCol } from "./lexer.ts";
 
 export interface Diagnostic {
@@ -33,13 +33,15 @@ const HELPERS = new Map([
 	["IllegalOperationError", BUILTINS], ["ArgumentError", BUILTINS], ["NumberFormatter", BUILTINS], ["Log", BUILTINS], ["ILogger", BUILTINS], ["TraceTarget", BUILTINS],
 	["LogEventLevel", BUILTINS], ["Proxy", BUILTINS], ["IExternalizable", BUILTINS], ["IDataInput", BUILTINS], ["IDataOutput", BUILTINS],
 	["Keyboard", BUILTINS], ["SharedObject", BUILTINS], ["URLRequest", BUILTINS], ["navigateToURL", BUILTINS], ["Security", BUILTINS], ["ByteArray", BUILTINS], ["registerClassAlias", BUILTINS],
-	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
+	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["firstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
 	["FIELDS", CONSTRUCT], ["initFields", CONSTRUCT], ["beforeSuper", CONSTRUCT], ["standIn", CONSTRUCT],
 	["sortOn", BUILTINS], ["SortOptions", BUILTINS],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
 export const LOAD_ORDER_MODULE = "all.ts";
+/** The generated module listing the files static `[Embed]` fields name; see embeddedFilesModule. */
+export const EMBEDDED_FILES_MODULE = "embedded.ts";
 /**
  * AS3 names the converter maps to a helper of the same name. ILogger, IExternalizable, IDataInput and IDataOutput
  * are types only, so they're not here: see mapType.
@@ -235,6 +237,8 @@ class Emitter {
 	private readonly imports = new Map<string, Map<string, { exported: string; mode: "value" | "type" }>>();
 	private readonly outPath: string;
 	private readonly aliases = new Map<number, SelfAlias>();
+	/** Class names that reach a member, as `X.y`, or are created, as `new X`, rather than used as a value; see ident. */
+	private readonly reached = new WeakSet<A.Expr>();
 	/** The class's instance fields' values, which go into its [FIELDS]() method; see earlyField. */
 	private fieldValues: { lines: string[]; after: number; indent: string } | null = null;
 
@@ -581,12 +585,14 @@ class Emitter {
 		const ctx = this.ctx(cls, isStatic);
 		this.signature(fn, ctx, noReturnType);
 		if (!fn.body) return;
-		// AS3 calls super() implicitly; TypeScript requires it to be written, before anything else.
-		const callsSuper = fn.body.body.some(isSuperCall);
+		// AS3 calls super() implicitly unless the constructor calls it somewhere, even inside a branch, as CelessScene's
+		// singleton check does. TypeScript requires it to be written, before anything else.
+		const superCalls: A.Call[] = [];
+		if (isConstructor) walk(fn.body.body, (n) => { if (n.kind === "Call" && n.callee.kind === "Super") superCalls.push(n); }, false);
 		// Any base but Object, whose clause classDecl drops: a game class, a helper such as Proxy, or an unknown one.
 		const base = cls.decl.extends[0];
-		if (isConstructor && base && base.name !== "Object" && !callsSuper) this.edits.insert(fn.body.start + 1, " super();");
-		if (isConstructor && callsSuper) this.constructorStart(fn, cls, ctx);
+		if (isConstructor && base && base.name !== "Object" && !superCalls.length) this.edits.insert(fn.body.start + 1, " super();");
+		if (superCalls.length) this.constructorStart(fn, cls, ctx, superCalls[0]);
 		this.body(fn, ctx);
 		const member = fn.name ? cls.members.get(fn.name.name) : undefined;
 		if (isStatic && member && isForwarded(member) && !m.modifiers.some((x) => x.name === "private")) this.instanceForwarder(m, cls);
@@ -620,18 +626,18 @@ class Emitter {
 	 * arrow function that calls it, because its bound copy doesn't exist yet. Runs before the body is converted, so the
 	 * wrapper comes before the `this.` a statement may start with.
 	 */
-	private constructorStart(fn: A.FunctionNode, cls: ClassInfo, ctx: Ctx): void {
+	private constructorStart(fn: A.FunctionNode, cls: ClassInfo, ctx: Ctx, call: A.Call): void {
 		const stmts = fn.body!.body;
-		const at = stmts.findIndex(isSuperCall);
-		const call = (stmts[at] as A.ExprStmt).expr as A.Call;
+		const at = stmts.findIndex((s) => s.start <= call.start && call.end <= s.end);
 		const locals = this.functionScope(fn, null).vars;
 		const instanceMember = (name: string): MemberInfo | null => {
 			const m = locals.has(name) ? null : this.corpus.findMember(cls, name);
 			return m && !m.static ? m : null;
 		};
+		const isInstance = (n: any): boolean => n.kind === "This" || n.kind === "Super" || (n.kind === "Ident" && instanceMember(n.name) !== null);
 		const usesInstance = (node: unknown): boolean => {
 			let found = false;
-			walk(node, (n) => { found ||= n.kind === "This" || n.kind === "Super" || (n.kind === "Ident" && instanceMember(n.name) !== null); }, true);
+			walk(node, (n) => { found ||= isInstance(n); }, true);
 			return found;
 		};
 		const isMethod = (a: A.Expr): boolean => (a.kind === "Ident" ? instanceMember(a.name)
@@ -642,6 +648,13 @@ class Emitter {
 		}
 		const before = stmts.slice(0, at);
 		const args = call.args.filter((a) => !isMethod(a));
+		if (!isSuperCall(stmts[at])) {
+			// super() inside a branch, which JavaScript allows as long as nothing before it reaches the instance.
+			let early = args.some(usesInstance);
+			walk(stmts.slice(0, at + 1), (n) => { early ||= n.end <= call.start && isInstance(n); }, true);
+			if (early) this.diag(call.start, "Code before a super() inside a branch that uses the instance is not converted yet");
+			return;
+		}
 		if (!before.some(usesInstance) && !args.some(usesInstance)) return;
 		if (!this.corpus.hasGameBase(cls)) {
 			this.diag(call.start, "Code before super() that uses the instance is not converted yet where the base class isn't a game class");
@@ -761,16 +774,11 @@ class Emitter {
 	 * the checkout, or several variables or an initializer after the metadata.
 	 */
 	private embedded(f: A.FieldDef): string | null {
-		const meta = f.metadata.find((m) => this.src.startsWith("[Embed", m.start));
-		if (!meta || f.decl.decls.length !== 1 || f.decl.decls[0].init) return null;
-		const attrs = new Map([...this.src.slice(meta.start, meta.end).matchAll(/(\w+)\s*=\s*(["'])(.*?)\2/g)].map((m) => [m[1], m[3]]));
-		const source = attrs.get("source");
-		// The AS3 source root is the checkout's classes/ folder, and the source is relative to the .as file.
-		const path = source && posix.join("classes", posix.dirname(this.file.path), source);
-		if (!path || source.startsWith("/") || path.startsWith("../")) return null;
-		attrs.delete("source");
-		const rest = attrs.size ? `, { ${[...attrs].map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(", ")} }` : "";
-		return `${this.useHelper("embed")}(${JSON.stringify(path)}${rest})`;
+		const asset = embedOf(this.file, f);
+		if (!asset) return null;
+		const attrs = Object.entries(asset[1]);
+		const rest = attrs.length ? `, { ${attrs.map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(", ")} }` : "";
+		return `${this.useHelper("embed")}(${JSON.stringify(asset[0])}${rest})`;
 	}
 
 	private packageFunction(m: A.MethodDef, inPackage: boolean): void {
@@ -1144,6 +1152,7 @@ class Emitter {
 					this.edits.replace(e.start, e.end, this.useHelper(e.property.name));
 					return;
 				}
+				if (e.op === ".") this.reached.add(e.object);
 				this.operand(e.object, ctx);
 				if (e.op !== "." || e.property.name === "*" || this.isXml(e.object, ctx)) this.e4xMember(e);
 				// AS3 reads `d.name` as the entry "name", as it does `d["name"]`. Writes and calls are handled before this.
@@ -1208,6 +1217,14 @@ class Emitter {
 		const def = this.corpus.resolve(name, this.file);
 		if (def) {
 			this.useDef(def, "value");
+			// AS3 runs a class's statics on any use of its name. A waiting class runs them on a read of a field that
+			// waits, and here when it's used as a value, as StoryContext's `{SceneLib: SceneLib}`.
+			// shortcut: `X.method()`, a constant's read and `new X` run them only if they read a field that waits, so they
+			// may run later than in AS3. Wrap those too if a waiting class's statics do something that must come first.
+			if (def.kind === "class" && !this.reached.has(e) && this.corpus.initializesOnFirstUse(def)) {
+				this.edits.insert(e.start, `${this.useHelper("firstUse")}(`);
+				this.edits.insert(e.end, ")");
+			}
 			return;
 		}
 		if (AS3_GLOBAL_HELPERS.has(name)) {
@@ -1386,6 +1403,7 @@ class Emitter {
 			this.edits.replace(e.start, e.end, "new Map()");
 			return;
 		}
+		this.reached.add(e.callee);
 		this.expr(e.callee, ctx);
 		for (const a of e.args ?? []) this.expr(a, ctx);
 		const cls = e.callee.kind === "Ident" && !this.lookup(ctx, e.callee.name) ? this.corpus.resolveClass(e.callee.name, this.file) : null;
@@ -1654,6 +1672,42 @@ export function loadOrderModule(corpus: Corpus, files: Iterable<SourceFile>): st
 		lines.push(defs.length ? `export { ${list} } from "${path}";` : `import "${path}";`);
 	}
 	return lines.join("\n") + "\n";
+}
+
+/** An `[Embed]` field's file, by its path in the upstream checkout, and the metadata's other attributes. */
+function embedOf(file: SourceFile, f: A.FieldDef): [string, Record<string, string>] | null {
+	const meta = f.metadata.find((m) => file.src.startsWith("[Embed", m.start));
+	if (!meta || f.decl.decls.length !== 1 || f.decl.decls[0].init) return null;
+	const attrs = new Map([...file.src.slice(meta.start, meta.end).matchAll(/(\w+)\s*=\s*(["'])(.*?)\2/g)].map((m) => [m[1], m[3]]));
+	const source = attrs.get("source");
+	// The AS3 source root is the checkout's classes/ folder, and the source is relative to the .as file.
+	const path = source && posix.join("classes", posix.dirname(file.path), source);
+	if (!path || source.startsWith("/") || path.startsWith("../")) return null;
+	attrs.delete("source");
+	return [path, Object.fromEntries(attrs)];
+}
+
+/**
+ * The files the game's static `[Embed]` fields name, with their attributes, for a page to read with
+ * loadEmbeddedFiles before it loads all.ts. A SWF has them built in, and CoCLoader creates assets while its class
+ * loads. An instance field's asset is created only with its instance, as bit101's Component.Ronda is.
+ */
+export function embeddedFilesModule(corpus: Corpus, files: Iterable<SourceFile>): string {
+	const wanted = new Set(files);
+	const entries = new Set<string>();
+	for (const d of corpus.defs.values()) {
+		if (d.kind !== "class" || !wanted.has(d.file)) continue;
+		for (const m of classMembers(d.decl)) {
+			const asset = m.kind === "Field" && m.modifiers.some((x) => x.name === "static") ? embedOf(d.file, m) : null;
+			if (asset) entries.add(`\t${JSON.stringify(asset)},`);
+		}
+	}
+	return [
+		"// Generated by the AS3 converter (converter/emit.ts, embeddedFilesModule). Don't edit by hand.",
+		"export const EMBEDDED_FILES: [string, Record<string, string>][] = [",
+		...[...entries].sort(),
+		"];",
+	].join("\n") + "\n";
 }
 
 function isInterface(def: Def): boolean {

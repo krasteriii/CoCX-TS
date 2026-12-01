@@ -11,16 +11,18 @@
 <body>
 	<!-- The converted game: run `npm run convert -- convert <upstream>` first. See README, "Running it". -->
 	<script type="module">
-		// all.ts first: it sets the order the game's modules load in.
-		import { CoC } from "./build/converted/all.ts";
+		import { EMBEDDED_FILES } from "./build/converted/embedded.ts";
 		import { loadEmbeddedFiles } from "./build/converted/as3/embed.ts";
 		import { Stage } from "./build/converted/as3/flash/display.ts";
 
+		// The [Embed] files before the game's classes, as a SWF has them built in: CoCLoader creates assets while it loads.
 		await loadEmbeddedFiles(async (path) => {
 			const response = await fetch(`upstream/${path}`);
 			if (!response.ok) throw new Error(`upstream/${path}: ${response.status} ${response.statusText}`);
 			return new Uint8Array(await response.arrayBuffer());
-		});
+		}, EMBEDDED_FILES);
+		// all.ts first among game modules: it sets the order they load in.
+		const { CoC } = await import("./build/converted/all.ts");
 		// CoC.as: [SWF(width="1420", height="800", backgroundColor="#000000")]
 		new Stage(1420, 800, document.body).createRoot(CoC);
 	</script>

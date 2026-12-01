@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { asType, ByteArray, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, LogEventLevel, NumberFormatter, Proxy, registerClass, sortOn, SortOptions, TraceTarget } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
-import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
+import { firstUse, initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
 import { rand, random, seedRandom } from "../src/as3/random.ts";
 import { XML, type XMLList } from "../src/as3/xml.ts";
@@ -243,9 +243,24 @@ test("Log writes nothing until a target is added, then traces what the target's 
 	assert.deepEqual(lines.slice(1), ["buffHost()", "Loaded external"]);
 });
 
-test("SharedObject keeps one object per name and path, stored as JSON in localStorage, and stores them all when the page is hidden", async (t) => {
+test("SharedObject keeps one object per name and path, stored as AMF3 in localStorage, and stores them all when the page is hidden", async (t) => {
 	const key = (name: string): string => JSON.stringify(["/", name]);
-	const stored = new Map([[key("CoC_1"), `{"exists":true,"flags":[null,5]}`], [key("CoC_2"), "{broken"]]);
+	// AMF3 as flush() stores it, one character per byte, and back.
+	const amf = (value: unknown): string => {
+		const bytes = new ByteArray();
+		bytes.writeObject(value);
+		bytes.position = 0;
+		return Array.from({ length: bytes.length }, () => String.fromCharCode(bytes.readUnsignedByte())).join("");
+	};
+	const read = (text: string | undefined): unknown => {
+		const bytes = new ByteArray();
+		for (const c of text ?? "") bytes.writeByte(c.charCodeAt(0));
+		bytes.position = 0;
+		return bytes.readObject();
+	};
+	// Saves stores each item slot as an Array with named properties, which JSON dropped.
+	const itemSlot = Object.assign([], { id: "GobAle", quantity: 1, unlocked: true });
+	const stored = new Map([[key("CoC_1"), `{"exists":true,"flags":[null,5]}`], [key("CoC_2"), "{broken"], [key("CoC_4"), amf({ itemSlot1: itemSlot })]]);
 	let hide = (): void => {};
 	const document = {
 		visibilityState: "visible",
@@ -276,12 +291,14 @@ test("SharedObject keeps one object per name and path, stored as JSON in localSt
 	const { SharedObject } = (await import(new URL("../src/as3/builtins.ts?page", import.meta.url).href)) as typeof import("../src/as3/builtins.ts");
 
 	const slot = SharedObject.getLocal("CoC_1", "/");
-	assert.deepEqual(slot.data, { exists: true, flags: [null, 5] });
+	assert.deepEqual(slot.data, { exists: true, flags: [null, 5] }, "a copy stored as JSON, before AMF3, still reads");
 	assert.equal(SharedObject.getLocal("CoC_1", "/"), slot, "the same object for the rest of the session");
 	assert.notEqual(SharedObject.getLocal("CoC_1"), slot, "another path is another object");
 	slot.data.notes = "camp";
+	slot.data.hp = NaN;
 	assert.equal(slot.flush(), "flushed");
-	assert.equal(stored.get(key("CoC_1")), `{"exists":true,"flags":[null,5],"notes":"camp"}`);
+	assert.deepEqual(read(stored.get(key("CoC_1"))), { exists: true, flags: [null, 5], notes: "camp", hp: NaN });
+	assert.deepEqual(SharedObject.getLocal("CoC_4", "/").data.itemSlot1, itemSlot, "an array's named properties come back");
 	slot.clear();
 	assert.deepEqual(slot.data, {});
 	assert.equal(stored.has(key("CoC_1")), false, "clear deletes the stored copy");
@@ -295,7 +312,7 @@ test("SharedObject keeps one object per name and path, stored as JSON in localSt
 	assert.throws(() => SharedObject.getLocal("CoC_2", "/"), SyntaxError);
 	const errors = t.mock.method(console, "error", () => {});
 	hide();
-	assert.equal(stored.get(key("CoC_Main")), `{"achievements":[1]}`, "stored even after CoC_3 didn't fit");
+	assert.deepEqual(read(stored.get(key("CoC_Main"))), { achievements: [1] }, "stored even after CoC_3 didn't fit");
 	assert.equal(errors.mock.callCount(), 1);
 	assert.equal(stored.get(key("CoC_2")), "{broken", "a stored copy that doesn't parse is never written over");
 });
@@ -407,6 +424,20 @@ test("statics marked lazy run all at once, in order, on the class's first use", 
 	Lib.first = "z";
 	assert.equal(Lib.first, "z", "later writes are plain writes");
 	assert.deepEqual(ran, ["first", "second"], "and nothing runs twice");
+});
+
+test("firstUse runs a waiting class's statics when it's used as a value, as StoryContext uses SceneLib", () => {
+	const ran: string[] = [];
+	class Lib {
+		static camp: string = lazy(() => (ran.push("camp"), "camp"));
+		static { initOnFirstUse(Lib); }
+	}
+	const context = { SceneLib: firstUse(Lib) };
+	assert.deepEqual(ran, ["camp"], "naming the class ran its initializers, as getlex does in AS3");
+	assert.equal(context.SceneLib, Lib);
+	firstUse(Lib);
+	assert.deepEqual(ran, ["camp"], "once");
+	assert.equal(firstUse(Map), Map, "a class that doesn't wait passes through");
 });
 
 test("writing a lazy static first still runs the initializers before the write", () => {

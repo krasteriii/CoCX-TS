@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
 import { Corpus } from "../corpus.ts";
-import { convertFile, type Converted } from "../emit.ts";
+import { convertFile, embeddedFilesModule, type Converted } from "../emit.ts";
 import { XML } from "../../src/as3/xml.ts";
 
 // Named BaseContent, the class whose statics also get instance versions.
@@ -396,6 +396,25 @@ test("[Embed] fields become classes that name the file by its path in the upstre
 	assert.deepEqual(Assets.text.attributes, { mimeType: "application/octet-stream" });
 	assert.notEqual(Assets.aiko, Assets.text, "each asset is a class of its own, as in AS3");
 	assert.ok(new Assets.aiko() instanceof Assets.aiko, "and can be instantiated, as CoCLoader does while loading");
+});
+
+test("embedded.ts lists the files static [Embed] fields name, for a page to read before the classes load", async () => {
+	const corpus = new Corpus([["classes/display/Assets.as", `package classes.display {
+	public class Assets {
+		[Embed(source="../../../res/sprites/aiko.png")]
+		public static const aiko:Class;
+		[Embed(source="../../../res/sprites/aiko.png")]
+		public static const aikoAgain:Class;
+		[Embed(source="../../../content/coc.xml", mimeType="application/octet-stream")]
+		public static var text:Class;
+		[Embed(source="../../../res/ui/font.ttf", fontName="Ronda", mimeType="application/x-font")]
+		protected var ronda:Class;
+	}
+}`]]);
+	const code = embeddedFilesModule(corpus, corpus.files.values());
+	const { EMBEDDED_FILES } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(code))}`);
+	// An instance field's asset is created only with its instance, after the files are read, as bit101's Component.Ronda is.
+	assert.deepEqual(EMBEDDED_FILES, [["content/coc.xml", { mimeType: "application/octet-stream" }], ["res/sprites/aiko.png", {}]]);
 });
 
 test("a Dictionary becomes a Map, which looks keys up by identity as AS3 does", async () => {
@@ -1374,6 +1393,43 @@ test("construction keeps AS3's order: a subclass's fields and code before super(
 	assert.equal(p.power, 10);
 	assert.equal(p.name, "pill 10");
 	assert.ok(Object.keys(p).includes("power"), "the stand-in's field is the instance's own");
+});
+
+test("a super() call inside a branch stays the only one, as in CelessScene's singleton check", async () => {
+	const corpus = new Corpus([["classes/Npc.as", `package classes {
+	public class Npc {
+		public var story:String;
+		public function Npc(story:String) { this.story = story; }
+	}
+}`], ["classes/Celess.as", `package classes {
+	public class Celess extends Npc {
+		private static var _instance:Celess;
+		public function Celess() {
+			if (!_instance) {
+				super("celess");
+				_instance = this;
+			} else {
+				throw new Error("Singleton. Use instance to access");
+			}
+		}
+	}
+}`], ["classes/Early.as", `package classes {
+	public class Early extends Npc {
+		public var ready:Boolean;
+		public function Early() {
+			if (!ready) super("early");
+		}
+	}
+}`]]);
+	const [npc, celess, early] = ["Npc", "Celess", "Early"].map((name) => convertFile(corpus, corpus.files.get(`classes/${name}.as`)!));
+	assert.deepEqual(celess.diagnostics, []);
+	has(`constructor() {\n\t\t\tif (!Celess._instance) {\n\t\t\t\tsuper("celess");`, celess);
+	assert.deepEqual(early.diagnostics.map((d) => d.message), ["Code before a super() inside a branch that uses the instance is not converted yet"]);
+	const moduleUrl = (out: Converted, all = "") => `data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(out.code)
+		.replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`).replaceAll(`"../all.ts"`, `"${all}"`))}`;
+	const { Celess } = await import(moduleUrl(celess, moduleUrl(npc)));
+	assert.equal(new Celess().story, "celess");
+	assert.throws(() => new Celess(), { message: "Singleton. Use instance to access" });
 });
 
 test("array.sortOn(...) becomes the runtime helper, and Array's sort options become SortOptions", async () => {

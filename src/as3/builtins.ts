@@ -491,11 +491,9 @@ const sharedObjects = new Map<string, SharedObject>();
  * flash.net.SharedObject, Flash's local storage. Saves keeps the save slots and CoC_Main (achievements, settings and
  * global flags) in it, and ControlBindings' quick-load hotkeys check that a slot exists. As in Flash, getLocal gives
  * the same object for a name and path for the rest of the session, `data` holds its values, flush() stores them, and
- * clear() deletes them and the stored copy. They're stored as JSON in the browser's localStorage.
- * shortcut: JSON, where Flash writes AMF. NaN, ±Infinity and array holes come back as null, a property set to undefined
- * is left out, and a Date or class instance comes back as plain data. Saves store plain data and check it with
- * `== undefined`, which treats null alike, and the property count loadGameFromSharedObject checks has about 70 to spare.
- * Store in a format that keeps types if game code saves more.
+ * clear() deletes them and the stored copy. They're stored in the browser's localStorage as AMF3, as Flash stores them,
+ * with ByteArray's writeObject, so what it keeps comes back: an array's named properties, as Saves stores each item
+ * slot, NaN, undefined, array holes and enum values.
  * shortcut: without localStorage, as in Node, nothing is stored, so a shared object lasts until the process exits.
  */
 export class SharedObject {
@@ -512,16 +510,34 @@ export class SharedObject {
 		const key = JSON.stringify([localPath, name]);
 		let so = sharedObjects.get(key);
 		if (!so) {
-			// Parsed before it's kept, so a stored copy that doesn't parse throws every time and is never written over.
-			so = new SharedObject(key, JSON.parse(globalThis.localStorage?.getItem(key) ?? "{}"));
+			// Read before it's kept, so a stored copy that doesn't read throws every time and is never written over.
+			const stored = globalThis.localStorage?.getItem(key) ?? null;
+			let data = {};
+			// Copies stored as JSON, before shared objects were stored as AMF3, still read.
+			if (stored?.startsWith("{")) data = JSON.parse(stored);
+			else if (stored !== null) {
+				const bytes = new ByteArray();
+				for (let i = 0; i < stored.length; i++) bytes.writeByte(stored.charCodeAt(i));
+				bytes.position = 0;
+				data = bytes.readObject();
+			}
+			so = new SharedObject(key, data);
 			sharedObjects.set(key, so);
 		}
 		return so;
 	}
 
-	/** A full localStorage throws here, where Flash would ask the player for more space, so a failed save is never reported as saved. */
+	/**
+	 * Stores `data` as AMF3, as Flash does, one character per byte, since localStorage holds text. A full localStorage
+	 * throws here, where Flash would ask the player for more space, so a failed save is never reported as saved.
+	 */
 	flush(): string {
-		globalThis.localStorage?.setItem(this.#key, JSON.stringify(this.data));
+		const bytes = new ByteArray();
+		bytes.writeObject(this.data);
+		bytes.position = 0;
+		let text = "";
+		for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes.readUnsignedByte());
+		globalThis.localStorage?.setItem(this.#key, text);
 		return "flushed";
 	}
 
