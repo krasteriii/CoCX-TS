@@ -13,7 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # The AS3 sources the converter is tested against: only classes/, at a pinned upstream commit (v0.9a.1022).
+      # The AS3 sources the converter is tested against, at a pinned upstream commit (v0.9a.1022): only classes/, and
+      # the font repairCmap's test repairs.
       - uses: actions/checkout@v7
         with:
           repository: Ormael13/CoCX
@@ -21,7 +22,10 @@ jobs:
           path: upstream
           fetch-depth: 1
           filter: blob:none
-          sparse-checkout: classes
+          sparse-checkout: |
+            /classes/
+            /res/ui/Shrewsbury-Titling_Bold.ttf
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*

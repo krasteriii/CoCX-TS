@@ -14,6 +14,7 @@ import { ENTRY_POINT, loadUpstream, type Corpus, type SourceFile } from "../corp
 import { convertFile, LOAD_ORDER_MODULE, loadOrderModule } from "../emit.ts";
 import { tokenize } from "../lexer.ts";
 import { Keyboard } from "../../src/as3/builtins.ts";
+import { repairCmap } from "../../src/as3/embed.ts";
 import { ErrorEvent, Event, IOErrorEvent, TextEvent } from "../../src/as3/flash/events.ts";
 import { XML } from "../../src/as3/xml.ts";
 
@@ -384,4 +385,20 @@ test("converted Bazaar.as matches the hand port", { skip }, () => {
 		if (name === "enterTheBazaarAndMenu") ours = withoutIf(ours, "NIAMH_STATUS");
 		assert.deepEqual(ours.join(" "), methodTokens(handTokens, name).join(" "), `${name} differs from the hand port`);
 	}
+});
+
+test("repairCmap fixes the cmap Chrome rejects in upstream's button font, and nothing else", { skip }, () => {
+	const original = new Uint8Array(readFileSync(join(upstream!, "res/ui/Shrewsbury-Titling_Bold.ttf")));
+	const font = original.slice();
+	repairCmap(font);
+	const v = new DataView(font.buffer);
+	const record = [...Array(v.getUint16(4)).keys()].map((i) => 12 + i * 16).find((o) => v.getUint32(o) === 0x636d6170)!;
+	const cmap = v.getUint32(record + 8);
+	const sub = cmap + v.getUint32(cmap + 16); // the second subtable, Windows' format 4
+	assert.equal(v.getUint16(sub), 4);
+	const segX2 = v.getUint16(sub + 6);
+	assert.deepEqual([segX2, v.getUint16(sub + 8), v.getUint16(sub + 10), v.getUint16(sub + 12)], [4, 4, 1, 0], "2 segments: searchRange 4, entrySelector 1, rangeShift 0");
+	assert.deepEqual([v.getInt16(sub + 14 + 3 * segX2), v.getUint16(sub + 14 + 4 * segX2)], [1, 0], "0xFFFF maps to the missing glyph");
+	const changed = original.reduce((n, b, i) => n + (b === font[i] ? 0 : 1), 0);
+	assert.equal(changed, 5, "searchRange's low byte, and the last segment's idDelta and idRangeOffset");
 });
