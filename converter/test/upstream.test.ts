@@ -5,10 +5,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { ENTRY_POINT, loadUpstream, type Corpus, type SourceFile } from "../corpus.ts";
-import { convertFile } from "../emit.ts";
+import { convertFile, LOAD_ORDER_MODULE, loadOrderModule } from "../emit.ts";
 import { tokenize } from "../lexer.ts";
 import { Keyboard } from "../../src/as3/builtins.ts";
 import { ErrorEvent, Event, IOErrorEvent, TextEvent } from "../../src/as3/flash/events.ts";
@@ -97,10 +100,34 @@ test("the game has a load order: each file after its base class and what its sta
 	assert.ok(at("classes/PerkType.as") < at("classes/PerkLib.as"), "PerkLib registers its perks into PerkType while loading");
 });
 
-test("only SceneLib waits for first use, because one of its statics reads the running game", { skip }, () => {
+test("the converted game loads through all.ts in Node", { skip }, async () => {
+	const reachable = corpus().reachableFrom(ENTRY_POINT);
+	const dir = mkdtempSync(join(tmpdir(), "cocx-upstream-"));
+	try {
+		cpSync(new URL("../../src/as3", import.meta.url), join(dir, "as3"), { recursive: true });
+		for (const file of reachable) {
+			const out = convertFile(corpus(), file);
+			mkdirSync(dirname(join(dir, out.path)), { recursive: true });
+			writeFileSync(join(dir, out.path), out.code);
+		}
+		writeFileSync(join(dir, LOAD_ORDER_MODULE), loadOrderModule(corpus(), reachable));
+		// Upstream's PerkLib has two perks with the id "Hypersensitivity VI", which it reports while loading, as Flash does.
+		const game = await import(pathToFileURL(join(dir, LOAD_ORDER_MODULE)).href);
+		assert.equal(game.Races.HUMAN.name, "Human", "Races builds each race while loading");
+	}
+	finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("three classes wait for first use: two read the running game while loading, one creates an [Embed] image", { skip }, () => {
 	const reachable = corpus().reachableFrom(ENTRY_POINT);
 	const waiting = [...corpus().defs.values()].filter((d) => d.kind === "class" && reachable.has(d.file) && corpus().initializesOnFirstUse(d));
-	assert.deepEqual(waiting.map((d) => d.fqn), ["classes.Scenes.SceneLib"], "new Inventory(CoC.instance.saves) needs the game");
+	assert.deepEqual(waiting.map((d) => d.fqn).sort(), [
+		"classes.Scenes.Places.HeXinDao.AdventurerGuild", // [useables.IMPSKLL, ...] reads CoC.instance through BaseContent's static getter
+		"classes.Scenes.SceneLib", // new Inventory(CoC.instance.saves)
+		"coc.view.CoCButton", // new BorderImage((new ButtonBorderImage() as Bitmap).bitmapData, ...)
+	]);
 	const converted = convertFile(corpus(), corpus().files.get("classes/Scenes/SceneLib.as")!);
 	assert.ok(converted.code.includes("static camp:Camp = lazy(() => (new Camp(/*campInitialize*/)));"));
 	assert.ok(converted.code.includes("static { initOnFirstUse(SceneLib); }"));

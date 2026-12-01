@@ -405,7 +405,7 @@ class Emitter {
 				else this.packageVar(d, inPackage);
 				return;
 			case "StaticInit":
-				if (cls && this.corpus.initializesOnFirstUse(cls)) this.diag(d.start, "Static statements in a class that initializes on first use are not converted yet");
+				if (cls && this.corpus.initializesOnFirstUse(cls) && !this.corpus.runsAtLoad(cls, d)) this.diag(d.start, "Static statements that read the running game or statics waiting for first use are not converted yet");
 				this.statement(d.stmt, this.ctx(cls, true), false);
 				// Statements in an AS3 class body run once when the class loads: a TypeScript static block.
 				if (cls) this.edits.replace(d.start, d.end, `static { ${this.edits.take(this.src, d.start, d.end)} }`);
