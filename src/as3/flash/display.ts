@@ -801,10 +801,30 @@ export class Shape extends DisplayObject {
 	}
 }
 
-/** A Sprite that code can set any property on, as on Flash's dynamic MovieClip. Upstream's have no timeline. */
+/** A Sprite that code can set any property on, as on Flash's dynamic MovieClip. Upstream's have no timeline: one frame. */
 export class MovieClip extends Sprite {
+	#frameScript: Function | null = null;
+
+	constructor() {
+		super();
+		// The playhead enters the one frame now, and Flash runs its script once the code creating the clip has finished.
+		queueMicrotask(() => this.#frameScript?.call(this));
+	}
+
 	/** There's no timeline to stop. */
 	stop(): void {}
+
+	/**
+	 * Flash's undocumented method that sets the function a frame, numbered from 0, runs when the playhead enters it,
+	 * given as pairs of a frame and a function, or null to remove it. CoC's constructor sets `run`, which starts the
+	 * game, for frame 0. The clip enters its one frame once, when it's created, so a script set after that frame's
+	 * scripts ran, or set for another frame, never runs.
+	 */
+	addFrameScript(...pairs: unknown[]): void {
+		for (let i = 0; i + 1 < pairs.length; i += 2) {
+			if (pairs[i] === 0) this.#frameScript = typeof pairs[i + 1] === "function" ? pairs[i + 1] as Function : null;
+		}
+	}
 }
 
 export class StageAlign {

@@ -121,7 +121,8 @@ test("imports are generated from the names the file uses, values and types apart
 test("declarations take TypeScript's form", () => {
 	has("export class Room extends BaseContent {");
 	has("private static visits:int = 0;");
-	has("thing:Thing = new Thing();");
+	// A subclass's field gets its value before the base class's constructor runs; see the construction order test.
+	has("declare thing:Thing;\n\t\toverride [FIELDS]() {\n\t\t\tthis.thing = new Thing();\n\t\t}");
 	has("constructor() { super();");
 	has("enter(times:int, ...rest:any[]):void {");
 	has("set size(v:int) {}");
@@ -1304,6 +1305,176 @@ test("a cast like Kind(x) checks the type, since JavaScript can't call a class w
 	assert.equal(Kind.of(k), k);
 	assert.throws(() => Kind.of("3"), { name: "TypeError", message: "Error #1034: Type Coercion failed: cannot convert 3 to Kind." });
 	assert.throws(() => Kind.file(k), TypeError);
+});
+
+test("construction keeps AS3's order: a subclass's fields and code before super() come before the base class's constructor", async () => {
+	// The shapes of bit101's Component and ScrollBar, and of upstream's pills.
+	const sources: [string, string][] = [["classes/Widget.as", `package classes {
+	public class Widget {
+		public var name:String;
+		public var handler:Function;
+
+		public function Widget(name:String = null, handler:Function = null) {
+			this.name = name;
+			this.handler = handler;
+			init();
+		}
+
+		protected function init():void {}
+	}
+}`], ["classes/Bar.as", `package classes {
+	public class Bar extends Widget {
+		private var step:int = 3;
+		public var buttons:Array = [];
+		public var _orientation:String;
+
+		public function Bar(orientation:String) {
+			_orientation = orientation;
+			super("bar", onChange);
+		}
+
+		override protected function init():void {
+			buttons.push(_orientation + " button " + step);
+		}
+
+		public function onChange():String { return "changed " + _orientation; }
+	}
+}`], ["classes/Pill.as", `package classes {
+	public class Pill extends Widget {
+		public var power:int;
+
+		public function Pill(p:int) {
+			power = p * 2;
+			var label:String = "pill " + power;
+			super(label);
+		}
+	}
+}`]];
+	const corpus = new Corpus(sources);
+	const [widget, bar, pill] = ["Widget", "Bar", "Pill"].map((name) => convertFile(corpus, corpus.files.get(`classes/${name}.as`)!));
+	for (const out of [widget, bar, pill]) assert.deepEqual(out.diagnostics, []);
+	// The root sets its subclasses' fields first thing, before Widget's constructor calls init().
+	has("#bound = bindMethods(this, Widget); #fields = initFields(this, Widget);", widget);
+	has("declare private step:int;", bar);
+	has("[FIELDS]() {\n\t\t\tthis.step = 3;\n\t\t\tthis.buttons = [];\n\t\t\tthis._orientation = null;\n\t\t}", bar);
+	// Statements that only act on the instance run from initFields; a method passed to super() is called through an arrow.
+	has(`beforeSuper(Bar, function (this: Bar) { this._orientation = orientation;\n\t\t\t}); super("bar", (...args: any[]) => this.onChange(...args));`, bar);
+	// Code that computes super()'s arguments from the instance runs on a stand-in.
+	has(`constructor(p:int) { const early = standIn(Pill);\n\t\t\tearly.power = p * 2;\n\t\t\tvar label:string = "pill " + early.power;\n\t\t\tsuper(label);`, pill);
+
+	const moduleUrl = (out: Converted, all = "") => `data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(out.code)
+		.replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`).replaceAll(`"../all.ts"`, `"${all}"`))}`;
+	const { Bar } = await import(moduleUrl(bar, moduleUrl(widget)));
+	const b = new Bar("up");
+	assert.deepEqual(b.buttons, ["up button 3"], "init() saw Bar's field values and the orientation set before super(), and its button stayed");
+	assert.equal(b.name, "bar");
+	assert.equal(b.handler(), "changed up");
+	const { Pill } = await import(moduleUrl(pill, moduleUrl(widget)));
+	const p = new Pill(5);
+	assert.equal(p.power, 10);
+	assert.equal(p.name, "pill 10");
+	assert.ok(Object.keys(p).includes("power"), "the stand-in's field is the instance's own");
+});
+
+test("array.sortOn(...) becomes the runtime helper, and Array's sort options become SortOptions", async () => {
+	// The shapes of Races.load, Utils.sortedBy and PerkManager.
+	const corpus = new Corpus([["classes/Ranking.as", `package classes {
+	public class Ranking {
+		public var races:Array = [];
+
+		public function byName():Array { return races.slice().sortOn("name", Array.CASEINSENSITIVE); }
+
+		public function byScore(scores:Array, descending:Boolean):Array {
+			var flags:int = descending ? Array.DESCENDING : 0;
+			scores.sortOn(["1", "0"], [flags | Array.NUMERIC, 0]);
+			races.sortOn("id");
+			return scores;
+		}
+
+		public function odd(list:Array):void { list.sortOn("x", Array.UNIQUESORT); }
+	}
+}`]]);
+	const ranking = convertFile(corpus, corpus.files.get("classes/Ranking.as")!);
+	has(`return sortOn(this.races.slice(), "name", SortOptions.CASEINSENSITIVE);`, ranking);
+	has(`var flags:int = int(descending ? SortOptions.DESCENDING : 0);`, ranking);
+	has(`sortOn(scores, ["1", "0"], [flags | SortOptions.NUMERIC, 0]);`, ranking);
+	has(`sortOn(this.races, "id");`, ranking);
+	// Upstream uses no other option, so the rest are reported.
+	assert.deepEqual(ranking.diagnostics.map((d) => [d.line, d.message]), [[14, "Array.UNIQUESORT is not converted yet"]]);
+
+	const js = stripTypeScriptTypes(ranking.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Ranking } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	const r = new Ranking();
+	r.races = [{ name: "b", id: 2 }, { name: "C", id: 1 }, { name: "a", id: 3 }];
+	assert.deepEqual(r.byName().map((x: { name: string }) => x.name), ["a", "b", "C"]);
+	assert.deepEqual(r.byScore([["x", 9], ["y", 10], ["w", 10]], true), [["w", 10], ["y", 10], ["x", 9]]);
+	assert.deepEqual(r.races.map((x: { id: number }) => x.id), [1, 2, 3]);
+});
+
+test("a class that overrides one of a getter and setter gets the other, forwarding to the inherited one, as AS3 keeps it", async () => {
+	// The shapes of Monster's `long`, which monsters override only to read, SkinLayer's `set type`, and a Flash property.
+	const corpus = new Corpus([["classes/Part.as", `package classes {
+	public class Part {
+		private var _size:int = 1;
+		public function get size():int { return _size; }
+		public function set size(v:int):void { _size = v; }
+	}
+}`], ["classes/Doubled.as", `package classes {
+	public class Doubled extends Part {
+		override public function get size():int { return super.size * 2; }
+	}
+}`], ["classes/Bumped.as", `package classes {
+	public class Bumped extends Doubled {
+		override public function set size(v:int):void { super.size = v + 1; }
+	}
+}`], ["classes/Panel.as", `package classes {
+	import flash.display.Sprite;
+
+	public class Panel extends Sprite {
+		public var resized:int;
+		override public function set width(w:Number):void { resized++; }
+	}
+}`]]);
+	const [part, doubled, bumped, panel] = ["Part", "Doubled", "Bumped", "Panel"].map((name) => convertFile(corpus, corpus.files.get(`classes/${name}.as`)!));
+	has("override get size():int { return int(super.size * 2); } override set size(value:int) { super.size = value; }", doubled);
+	has("override set size(v:int) { super.size = v + 1; } override get size() { return super.size; }", bumped);
+	has("override set width(w:number) { this.resized++; } override get width() { return super.width; }", panel);
+	assert.ok(!part.code.includes("super."), "a class with both halves gets nothing");
+
+	const moduleUrl = (out: Converted, all = "") => `data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(out.code)
+		.replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`).replaceAll(`"../all.ts"`, `"${all}"`))}`;
+	const partUrl = moduleUrl(part);
+	const doubledUrl = moduleUrl(doubled, partUrl);
+	const { Bumped } = await import(moduleUrl(bumped, `data:text/javascript,${encodeURIComponent(`export * from "${partUrl}"; export * from "${doubledUrl}";`)}`));
+	const b = new Bumped();
+	b.size = 4;
+	assert.equal(b.size, 10, "Bumped's setter stored 5 through Part's, and Doubled's getter doubles it");
+	const { Panel } = await import(moduleUrl(panel));
+	const p = new Panel();
+	p.width = 30;
+	assert.equal(p.resized, 1);
+	assert.equal(p.width, 0, "the empty sprite's width, read through Sprite's getter");
+});
+
+test("error.getStackTrace() becomes error.stack, as CoCButton's error handler shows it", async () => {
+	const corpus = new Corpus([["classes/Scene.as", `package classes {
+	public class Scene {
+		public static function run(scene:Function):String {
+			try {
+				scene();
+			}
+			catch (e:Error) {
+				return "Error in scene: " + e.message + "\\n" + e.getStackTrace();
+			}
+			return "fine";
+		}
+	}
+}`]]);
+	const scene = convertFile(corpus, corpus.files.get("classes/Scene.as")!);
+	has(`return "Error in scene: " + e.message + "\\n" + e.stack;`, scene);
+	const js = stripTypeScriptTypes(scene.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Scene } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	assert.match(Scene.run(() => { throw new Error("broken"); }), /^Error in scene: broken\nError: broken\n\s+at /);
 });
 
 test("names it can't resolve are reported with their position", () => {

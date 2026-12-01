@@ -89,8 +89,14 @@ export async function loadEmbeddedFiles(read: (path: string) => Promise<Uint8Arr
 			embeddedFiles.set(source, BitmapData.fromRGBA(image.width, image.height, context.getImageData(0, 0, image.width, image.height).data));
 		}
 		else if (kind === "font" && attributes.fontName) {
-			const face = new FontFace(attributes.fontName, bytes);
-			document.fonts.add(await face.load());
+			// shortcut: a font the browser's sanitizer rejects is left out, so its text falls back to another font.
+			// Upstream's Shrewsbury-Titling_Bold.ttf is, for its cmap's searchRange; repairing that table would let it load.
+			try {
+				document.fonts.add(await new FontFace(attributes.fontName, bytes).load());
+			}
+			catch (error) {
+				console.warn(`${source}: the browser rejected the font, so ${attributes.fontName} falls back to another`, error);
+			}
 		}
 		else embeddedFiles.set(source, bytes);
 	}));
