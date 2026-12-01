@@ -13,7 +13,8 @@
  * `Keyboard`'s key codes, `SharedObject`, the local storage saves use,
  * `navigateToURL` with its `URLRequest`, `ByteArray`, whose AMF3 save
  * files are written in, `registerClassAlias`, which names the classes AMF3
- * stores, and `FileReference`, which saves one as a file.
+ * stores, `FileReference`, which saves one as a file, and flash.events'
+ * `Event`, `TextEvent`, `ErrorEvent` and `IOErrorEvent`.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -548,6 +549,83 @@ export class FileReference {
 		// Revoking the URL before the download has read it cancels the download in some browsers; FileSaver.js waits 40 s.
 		setTimeout(() => URL.revokeObjectURL(link.href), 40_000);
 	}
+}
+
+/**
+ * flash.events.Event, and the events game code and the loaders create: TextEvent, for DebugMenu's links and its Back
+ * button, and ErrorEvent and IOErrorEvent, for a file CoCLoader couldn't load. Each is a browser Event, so an
+ * EventTarget, such as an element of the view, can dispatch it, and it gets the browser's `target`, `currentTarget`,
+ * `preventDefault()` and `stopImmediatePropagation()`. Flash's constructor takes `bubbles` and `cancelable` as arguments,
+ * where the browser's takes an object. The constants are the ones the game names. As in Flash, toString lists the
+ * event's properties, as in `[IOErrorEvent type="ioError" bubbles=false cancelable=false eventPhase=2 text="…" errorID=0]`:
+ * CoCLoader and CharView log it for a file that didn't load.
+ */
+export class Event extends globalThis.Event {
+	static readonly ADDED = "added";
+	static readonly ADDED_TO_STAGE = "addedToStage";
+	static readonly CHANGE = "change";
+	static readonly CLOSE = "close";
+	static readonly COMPLETE = "complete";
+	static readonly ENTER_FRAME = "enterFrame";
+	static readonly REMOVED_FROM_STAGE = "removedFromStage";
+	static readonly RESIZE = "resize";
+	static readonly SCROLL = "scroll";
+	static readonly SELECT = "select";
+
+	constructor(type: string, bubbles = false, cancelable = false) {
+		super(type, { bubbles, cancelable });
+	}
+
+	override toString(): string {
+		return formatEvent(this, "Event");
+	}
+}
+
+/** flash.events.TextEvent: a link clicked in a text field, whose `href` was "event:" followed by `text`. */
+export class TextEvent extends Event {
+	static readonly LINK = "link";
+	text: string;
+
+	constructor(type: string, bubbles = false, cancelable = false, text = "") {
+		super(type, bubbles, cancelable);
+		this.text = text;
+	}
+
+	override toString(): string {
+		return formatEvent(this, "TextEvent", "text");
+	}
+}
+
+/** flash.events.ErrorEvent: an error reported as an event, with its message in `text`. */
+export class ErrorEvent extends TextEvent {
+	static readonly ERROR = "error";
+	readonly errorID: number;
+
+	constructor(type: string, bubbles = false, cancelable = false, text = "", id = 0) {
+		super(type, bubbles, cancelable, text);
+		this.errorID = id;
+	}
+
+	override toString(): string {
+		return formatEvent(this, "ErrorEvent", "text", "errorID");
+	}
+}
+
+/** flash.events.IOErrorEvent: a file that couldn't be read. */
+export class IOErrorEvent extends ErrorEvent {
+	static readonly IO_ERROR = "ioError";
+
+	override toString(): string {
+		return formatEvent(this, "IOErrorEvent", "text", "errorID");
+	}
+}
+
+/** Flash's Event.formatToString: the class name, then each property, with strings in quotes. */
+function formatEvent(event: Event, className: string, ...extra: string[]): string {
+	// The browser reads NONE (0) outside a dispatch. Flash creates an event AT_TARGET (2), which a dispatcher that isn't on the display list leaves it at.
+	const fields: [string, unknown][] = [["type", event.type], ["bubbles", event.bubbles], ["cancelable", event.cancelable], ["eventPhase", event.eventPhase || 2]];
+	for (const name of extra) fields.push([name, (event as any)[name]]);
+	return `[${className}${fields.map(([name, value]) => typeof value === "string" ? ` ${name}="${value}"` : ` ${name}=${value}`).join("")}]`;
 }
 
 /**

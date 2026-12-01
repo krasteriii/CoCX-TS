@@ -31,7 +31,8 @@ const HELPERS = new Map([
 	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS], ["describeType", BUILTINS],
 	["IllegalOperationError", BUILTINS], ["ArgumentError", BUILTINS], ["NumberFormatter", BUILTINS], ["Log", BUILTINS], ["ILogger", BUILTINS], ["TraceTarget", BUILTINS],
 	["LogEventLevel", BUILTINS], ["Proxy", BUILTINS], ["IExternalizable", BUILTINS], ["IDataInput", BUILTINS], ["IDataOutput", BUILTINS],
-	["Keyboard", BUILTINS], ["SharedObject", BUILTINS], ["URLRequest", BUILTINS], ["navigateToURL", BUILTINS], ["Security", BUILTINS], ["ByteArray", BUILTINS], ["registerClassAlias", BUILTINS], ["FileReference", BUILTINS], ["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
+	["Keyboard", BUILTINS], ["SharedObject", BUILTINS], ["URLRequest", BUILTINS], ["navigateToURL", BUILTINS], ["Security", BUILTINS], ["ByteArray", BUILTINS], ["registerClassAlias", BUILTINS], ["FileReference", BUILTINS],
+	["Event", BUILTINS], ["TextEvent", BUILTINS], ["ErrorEvent", BUILTINS], ["IOErrorEvent", BUILTINS], ["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
@@ -41,9 +42,10 @@ export const LOAD_ORDER_MODULE = "all.ts";
  * are types only, so they're not here: see mapType.
  */
 const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "describeType", "XML", "XMLList",
-	"IllegalOperationError", "ArgumentError", "NumberFormatter", "Log", "TraceTarget", "LogEventLevel", "Proxy", "Keyboard", "SharedObject", "URLRequest", "navigateToURL", "Security", "ByteArray", "registerClassAlias", "FileReference"]);
+	"IllegalOperationError", "ArgumentError", "NumberFormatter", "Log", "TraceTarget", "LogEventLevel", "Proxy", "Keyboard", "SharedObject", "URLRequest", "navigateToURL", "Security", "ByteArray", "registerClassAlias", "FileReference",
+	"Event", "TextEvent", "ErrorEvent", "IOErrorEvent"]);
 /** The helper classes that `Foo(x)` casts to. Calling an Error class creates one instead, as in JavaScript, and XML(x) converts. */
-const CAST_HELPERS = new Set(["NumberFormatter", "TraceTarget", "Proxy", "Keyboard", "SharedObject", "URLRequest", "Security", "ByteArray", "FileReference"]);
+const CAST_HELPERS = new Set(["NumberFormatter", "TraceTarget", "Proxy", "Keyboard", "SharedObject", "URLRequest", "Security", "ByteArray", "FileReference", "Event", "TextEvent", "ErrorEvent", "IOErrorEvent"]);
 
 /**
  * The E4X methods of XML and XMLList (src/as3/xml.ts), by the type they return.
@@ -94,13 +96,11 @@ const JS_GLOBALS = new Set([
  * them into strings. Its reads and writes are rewritten; see dictionaryWrite.
  * shortcut: a Map keeps 1 and "1" apart, where AS3 makes them one entry. Each upstream Dictionary
  * uses keys of one type; one that mixes them needs a Map subclass that normalizes keys as AS3 does.
- * flash.events.Event, as a type only, is the browser's Event, which has the same `type`, `target` and
- * `preventDefault()`. Its values, such as `Event.COMPLETE` and `new Event(...)`, belong to platform code and are reported.
  */
 const TYPE_NAMES = new Map([
 	["*", "any"], ["void", "void"], ["Number", "number"], ["Boolean", "boolean"], ["String", "string"],
 	["Object", "any"], ["Array", "any[]"], ["Function", "Function"], ["Class", "any"], ["Date", "Date"],
-	["RegExp", "RegExp"], ["Error", "Error"], ["Dictionary", "Map<any, any>"], ["Event", "Event"],
+	["RegExp", "RegExp"], ["Error", "Error"], ["Dictionary", "Map<any, any>"],
 ]);
 
 const BUILTIN_TYPES = new Set(["int", "uint", "Number", "Boolean", "String", "Object", "Array", "Function", "Class", "*", "void", "Date", "RegExp", "Error", "Dictionary", "XML", "XMLList"]);
