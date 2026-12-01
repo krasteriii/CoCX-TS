@@ -228,7 +228,7 @@ class Helper {}`],
 	has(`export class Npc implements Talker { static { registerClass(Npc, "classes::Npc"); }`, npc);
 	has("return { myClass: getQualifiedClassName(this) };", npc);
 	has("return asType(getDefinitionByName(name), Function);", npc);
-	has(`import { asType, getDefinitionByName, getQualifiedClassName, implementInterfaces, registerClass } from "../as3/builtins.ts";`, npc);
+	has(`import { asType, bindMethods, getDefinitionByName, getQualifiedClassName, implementInterfaces, registerClass } from "../as3/builtins.ts";`, npc);
 	has("class Helper {}", npc);
 	has(`export class Top { static { registerClass(Top, "Top"); }}`, top);
 	assert.ok(!talker.code.includes("registerClass"), "interfaces aren't classes");
@@ -289,13 +289,14 @@ test("definitions under CONFIG:: always exist, and the statements that use them 
 	const corpus = new Corpus(sources);
 	const [store, odd] = sources.map(([path]) => convertFile(corpus, corpus.files.get(path)!));
 	assert.ok(!store.code.includes("import flash") && !store.code.includes("CONFIG::AIR\n"), store.code);
-	has("/* CONFIG::AIR { */\n\t\tairFile:any = null;\n\t\t/* } */", store);
+	has("/* CONFIG::AIR { */\n\t\tairFile:File = null;\n\t\t/* } */", store);
 	has("/* CONFIG::debug */ dump():void { trace(this.slots); }", store);
 	has("if (CONFIG.AIR)", store);
 	has("this.loadAIR();", store);
 	has("loadAIR():void { this.airFile.load(); }", store);
 	assert.doesNotThrow(() => stripTypeScriptTypes(store.code));
-	assert.deepEqual(store.diagnostics.map((d) => d.message), ['Unknown type "File"']);
+	// AIR's File is one of the Flash classes the converter knows, from converter/platform/.
+	assert.deepEqual(store.diagnostics.map((d) => d.message), []);
 	// AS3 would never run these initializers with the flag off; kept unconditionally, they would.
 	assert.deepEqual(odd.diagnostics.map((d) => [d.line, d.message]), [
 		[3, "Code that runs only under CONFIG::debug is not converted yet"],
@@ -735,7 +736,7 @@ test("game logic's Flash and Flex classes become runtime helpers, and `extends O
 	has("var nf:NumberFormatter = new NumberFormatter();", stats);
 	has("var traceTarget:TraceTarget = new TraceTarget();", stats);
 	has("if (CONFIG.debug)", stats);
-	has(`import { CONFIG, getQualifiedClassName, IllegalOperationError, type ILogger, isType, Log, LogEventLevel, NumberFormatter, registerClass, TraceTarget } from "../as3/builtins.ts";`, stats);
+	has(`import { bindMethods, CONFIG, getQualifiedClassName, IllegalOperationError, type ILogger, isType, Log, LogEventLevel, NumberFormatter, registerClass, TraceTarget } from "../as3/builtins.ts";`, stats);
 	const js = stripTypeScriptTypes(stats.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
 	const { Stats } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
 	const lines: string[] = [];
@@ -787,7 +788,7 @@ test("a flash.utils.Proxy subclass extends the runtime helper, with its flash_pr
 	has("export class Table extends Proxy", table);
 	has("constructor(_size:int = 10) { super();", table);
 	has("override getProperty(name:any):any {", table);
-	has(`import { Proxy, registerClass } from "../as3/builtins.ts";`, table);
+	has(`import { bindMethods, Proxy, registerClass } from "../as3/builtins.ts";`, table);
 	const js = stripTypeScriptTypes(table.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
 	const { Table } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
 	const flags = new Table(3500);
@@ -825,7 +826,7 @@ test("IExternalizable and its IDataInput and IDataOutput become types from the r
 	has("export class Kind implements IExternalizable", kind);
 	has("writeExternal(outData:IDataOutput):void", kind);
 	has("readExternal(inData:IDataInput):void", kind);
-	has(`import { type IDataInput, type IDataOutput, type IExternalizable, registerClass } from "../as3/builtins.ts";`, kind);
+	has(`import { bindMethods, type IDataInput, type IDataOutput, type IExternalizable, registerClass } from "../as3/builtins.ts";`, kind);
 	const js = stripTypeScriptTypes(kind.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
 	const { Kind } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
 	const k = new Kind();
@@ -1105,7 +1106,7 @@ test("flash.net.registerClassAlias becomes the runtime helper, and lets ByteArra
 	const corpus = new Corpus(sources);
 	const kind = convertFile(corpus, corpus.files.get("classes/Kind.as")!);
 	assert.deepEqual(kind.diagnostics, []);
-	has(`import { type IDataInput, type IDataOutput, type IExternalizable, registerClass, registerClassAlias } from "../as3/builtins.ts";`, kind);
+	has(`import { bindMethods, type IDataInput, type IDataOutput, type IExternalizable, registerClass, registerClassAlias } from "../as3/builtins.ts";`, kind);
 	has(`registerClassAlias("Kind", Kind);`, kind);
 	const js = stripTypeScriptTypes(kind.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
 	const { Kind } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
@@ -1150,7 +1151,7 @@ test("flash.net.registerClassAlias becomes the runtime helper, and lets ByteArra
 	assert.deepEqual([ints.readInt(), ints.readInt(), ints.length], [-2, 0x7fffffff, 8]);
 });
 
-test("flash.net.FileReference becomes the runtime helper, and saves a ByteArray as a download", async (t) => {
+test("flash.net.FileReference becomes the hand-written class, and saves a ByteArray as a download", async (t) => {
 	// The shape of GamedataExporter.exportGameData.
 	const sources: [string, string][] = [["classes/Exporter.as", `package classes {
 	import flash.net.FileReference;
@@ -1169,7 +1170,8 @@ test("flash.net.FileReference becomes the runtime helper, and saves a ByteArray 
 	const corpus = new Corpus(sources);
 	const exporter = convertFile(corpus, corpus.files.get("classes/Exporter.as")!);
 	assert.deepEqual(exporter.diagnostics, []);
-	has(`import { ByteArray, FileReference, registerClass } from "../as3/builtins.ts";`, exporter);
+	has(`import { ByteArray, registerClass } from "../as3/builtins.ts";`, exporter);
+	has(`import { FileReference } from "../as3/flash/net.ts";`, exporter);
 	has(`var file:FileReference = new FileReference();`, exporter);
 	const js = stripTypeScriptTypes(exporter.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
 	const { Exporter } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
@@ -1189,7 +1191,8 @@ test("flash.net.FileReference becomes the runtime helper, and saves a ByteArray 
 	assert.equal(new TextDecoder().decode(await saved(0)), `let ExportedGamedata={"name":"Ålice"}`);
 
 	// Saves.saveGameObject writes the save, so position is at its end; the whole ByteArray is saved, and position stays.
-	const { ByteArray, FileReference } = await import("../../src/as3/builtins.ts");
+	const { ByteArray } = await import("../../src/as3/builtins.ts");
+	const { FileReference } = await import("../../src/as3/flash/net.ts");
 	const bytes = new ByteArray();
 	bytes.writeObject({ data: { short: "Jay" } });
 	const end = bytes.position;
@@ -1205,7 +1208,7 @@ test("flash.net.FileReference becomes the runtime helper, and saves a ByteArray 
 	assert.equal(resolveObjectURL(links[0].href), undefined, "the file's URL is let go once the download has read it");
 });
 
-test("flash.events' Event, TextEvent, ErrorEvent and IOErrorEvent become the runtime helpers, which a browser EventTarget can dispatch", async () => {
+test("flash.events' Event, TextEvent, ErrorEvent and IOErrorEvent become the hand-written classes", async () => {
 	// DebugMenu.testScene's Back button, which calls its link handler with a link event of its own, and CoCLoader.loadText,
 	// which hands a failed load to its callback as an ErrorEvent, which CharView logs.
 	const sources: [string, string][] = [["classes/Links.as", `package classes {
@@ -1251,17 +1254,18 @@ test("flash.events' Event, TextEvent, ErrorEvent and IOErrorEvent become the run
 	assert.deepEqual(Links.log, ["back", `error: [ErrorEvent type="error" bubbles=false cancelable=false eventPhase=2 text="Not found" errorID=0]`]);
 	assert.equal(Links.done(), "complete");
 
-	const { Event, TextEvent, ErrorEvent, IOErrorEvent } = await import("../../src/as3/builtins.ts");
+	const { Event, EventDispatcher, TextEvent, ErrorEvent, IOErrorEvent } = await import("../../src/as3/flash/events.ts");
 	const link = new TextEvent(TextEvent.LINK, false, true, "camp");
 	assert.equal(Links.asLink(link), link);
 	assert.throws(() => Links.asLink(new Event(Event.CHANGE)), TypeError, "as in AS3, a cast to a class the value isn't throws");
 
-	// The view's text fields will be browser elements: an EventTarget dispatches these events as its own.
-	const text = new EventTarget();
+	// A text field dispatches the link event as its own, with Flash's target and phase.
+	const text = new EventDispatcher();
 	const seen: string[] = [];
-	text.addEventListener(TextEvent.LINK, (e) => {
+	text.addEventListener(TextEvent.LINK, (e: InstanceType<typeof TextEvent>) => {
 		assert.equal(e, link);
 		assert.equal(e.target, text);
+		assert.equal(e.currentTarget, text);
 		seen.push(String(e));
 		e.preventDefault();
 	});
@@ -1270,7 +1274,7 @@ test("flash.events' Event, TextEvent, ErrorEvent and IOErrorEvent become the run
 	assert.equal(link.text, "camp");
 
 	const io = new IOErrorEvent(IOErrorEvent.IO_ERROR, false, false, "Error #2035: URL Not Found.", 2035);
-	assert.ok(io instanceof ErrorEvent && io instanceof TextEvent && io instanceof Event && io instanceof globalThis.Event);
+	assert.ok(io instanceof ErrorEvent && io instanceof TextEvent && io instanceof Event);
 	assert.equal(String(io), `[IOErrorEvent type="ioError" bubbles=false cancelable=false eventPhase=2 text="Error #2035: URL Not Found." errorID=2035]`);
 	assert.equal(String(new Event(Event.COMPLETE, true)), `[Event type="complete" bubbles=true cancelable=false eventPhase=2]`);
 });

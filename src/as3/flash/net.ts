@@ -1,0 +1,110 @@
+/**
+ * The flash.net classes that src/as3/builtins.ts lacks: URLLoader, which reads a file from the server, and
+ * FileReference, which saves a file or reads one the player picks. Written from Flash's documentation.
+ */
+import { ByteArray, IllegalOperationError, type URLRequest } from "../builtins.ts";
+import { Event, EventDispatcher, IOErrorEvent } from "./events.ts";
+
+export class URLLoaderDataFormat {
+	static readonly BINARY = "binary";
+	static readonly TEXT = "text";
+}
+
+function toByteArray(bytes: Uint8Array): ByteArray {
+	const out = new ByteArray();
+	for (const b of bytes) out.writeByte(b);
+	out.position = 0;
+	return out;
+}
+
+/**
+ * flash.net.URLLoader: fetches `request.url` and dispatches COMPLETE with the file in `data`, as text or, with
+ * dataFormat BINARY, as a ByteArray; or IO_ERROR if it can't. Saves loads a save file this way, and CoCLoader text.
+ */
+export class URLLoader extends EventDispatcher {
+	data: any = undefined;
+	dataFormat: string = URLLoaderDataFormat.TEXT;
+
+	constructor(request: URLRequest | null = null) {
+		super();
+		if (request) this.load(request);
+	}
+
+	load(request: URLRequest): void {
+		const url = request.url ?? "";
+		const binary = this.dataFormat === URLLoaderDataFormat.BINARY;
+		fetch(url).then(async (response) => {
+			if (!response.ok) throw new Error(String(response.status));
+			this.data = binary ? toByteArray(new Uint8Array(await response.arrayBuffer())) : await response.text();
+			this.dispatchEvent(new Event(Event.COMPLETE));
+		}).catch(() => {
+			this.dispatchEvent(new IOErrorEvent(IOErrorEvent.IO_ERROR, false, false, `Error #2032: Stream Error. URL: ${url}`, 2032));
+		});
+	}
+}
+
+/**
+ * flash.net.FileReference. save() hands the player a file: GamedataExporter saves its export as gamedata.js this way,
+ * and Saves a save file in the STANDALONE build. Flash opens a dialog where the player picks where to save; here the
+ * file downloads, under the name the call gives. A ByteArray is saved as its bytes, whatever its position, and
+ * anything else as UTF-8 text. browse() lets the player pick a file, dispatching SELECT, or CANCEL if they don't, and
+ * load() then reads it into `data`, dispatching COMPLETE: Saves' "Load File" does this. Without a page, as in Node,
+ * nothing is saved and browse() picks nothing.
+ * shortcut: with no name, the browser picks one, where Flash's dialog asked the player. Only Saves' STANDALONE code
+ * passes none. browse() ignores its file type filters; upstream passes none.
+ */
+export class FileReference extends EventDispatcher {
+	#file: Blob & { name?: string } | null = null;
+	data: ByteArray | null = null;
+
+	/** The picked file's name, or null before browse() picks one. */
+	get name(): string | null {
+		return this.#file?.name ?? null;
+	}
+
+	browse(typeFilter: unknown[] | null = null): boolean {
+		if (typeof document === "undefined") return false;
+		const input = document.createElement("input");
+		input.type = "file";
+		input.addEventListener("change", () => {
+			const file = input.files?.[0];
+			if (!file) return;
+			this.#file = file;
+			this.data = null;
+			this.dispatchEvent(new Event(Event.SELECT));
+		});
+		input.addEventListener("cancel", () => this.dispatchEvent(new Event(Event.CANCEL)));
+		input.click();
+		return true;
+	}
+
+	/** Reads the file browse() picked. Flash throws if there's none yet, as here. */
+	load(): void {
+		const file = this.#file;
+		if (!file) throw new IllegalOperationError("Error #2037: Functions called in incorrect sequence, or earlier call was unsuccessful.");
+		file.arrayBuffer().then((buffer) => {
+			this.data = toByteArray(new Uint8Array(buffer));
+			this.dispatchEvent(new Event(Event.COMPLETE));
+		}, () => {
+			this.dispatchEvent(new IOErrorEvent(IOErrorEvent.IO_ERROR, false, false, "Error #2038: File I/O Error.", 2038));
+		});
+	}
+
+	save(data: any, defaultFileName: string | null = null): void {
+		if (typeof document === "undefined") return;
+		let bytes: Uint8Array<ArrayBuffer>;
+		if (data instanceof ByteArray) {
+			const at = data.position;
+			data.position = 0;
+			bytes = Uint8Array.from({ length: data.length }, () => data.readUnsignedByte());
+			data.position = at;
+		}
+		else bytes = new TextEncoder().encode(String(data));
+		const link = document.createElement("a");
+		link.href = URL.createObjectURL(new Blob([bytes]));
+		link.download = defaultFileName ?? "";
+		link.click();
+		// Revoking the URL before the download has read it cancels the download in some browsers; FileSaver.js waits 40 s.
+		setTimeout(() => URL.revokeObjectURL(link.href), 40_000);
+	}
+}

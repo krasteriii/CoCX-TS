@@ -6,6 +6,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type * as A from "./ast.ts";
 import { listAs3Files } from "./files.ts";
 import { AS3SyntaxError } from "./lexer.ts";
@@ -21,6 +22,11 @@ export interface SourceFile {
 	imports: string[];
 	/** Definitions written outside the package block, visible only in this file. */
 	privateDefs: Map<string, Def>;
+	/**
+	 * Set for the declarations of the Flash and Flex classes in converter/platform/, which aren't converted:
+	 * each package's classes are hand-written in src/as3/, as flash.display's are in src/as3/flash/display.ts.
+	 */
+	platform?: true;
 }
 
 export type Def = ClassInfo | PackageDef;
@@ -61,8 +67,12 @@ export class Corpus {
 	readonly defs = new Map<string, Def>();
 	readonly parseErrors: { path: string; message: string }[] = [];
 
-	/** `sources` maps paths under the AS3 source root ("classes/Player.as") to file contents. */
+	/**
+	 * `sources` maps paths under the AS3 source root ("classes/Player.as") to file contents.
+	 * The Flash and Flex platform declarations are loaded too, but they aren't in `files`.
+	 */
 	constructor(sources: Iterable<[string, string]>) {
+		for (const { path, src, program } of platformPrograms()) this.add({ path, src, program, pkg: "", imports: [], privateDefs: new Map(), platform: true });
 		for (const [path, src] of sources) this.load(path, src);
 	}
 
@@ -78,6 +88,11 @@ export class Corpus {
 		}
 		const file: SourceFile = { path, src, program, pkg: "", imports: [], privateDefs: new Map() };
 		this.files.set(path, file);
+		this.add(file);
+	}
+
+	private add(file: SourceFile): void {
+		const program = file.program;
 		for (const item of program.items) {
 			if (item.kind === "Package") {
 				file.pkg = item.name;
@@ -158,6 +173,18 @@ export class Corpus {
 		return this.resolveClass(cls.decl.extends[0], cls.file);
 	}
 
+	/** Whether a class is or extends a Flash or Flex class, and neither it nor an ancestor is dynamic, as MovieClip is. */
+	isSealedPlatformClass(cls: ClassInfo): boolean {
+		let platform = false;
+		const seen = new Set<ClassInfo>();
+		for (let c: ClassInfo | null = cls; c && !seen.has(c); c = this.superclass(c)) {
+			seen.add(c);
+			if (c.decl.modifiers.some((m) => m.name === "dynamic")) return false;
+			platform ||= c.file.platform === true;
+		}
+		return platform;
+	}
+
 	/** Find a member on a class or its ancestors, nearest class first. */
 	findMember(cls: ClassInfo, name: string): MemberInfo | null {
 		const seen = new Set<ClassInfo>();
@@ -179,7 +206,7 @@ export class Corpus {
 		const deps = new Set<SourceFile>();
 		const add = (name: string): void => {
 			const def = this.resolve(name, file);
-			if (def && def.file !== file) deps.add(def.file);
+			if (def && def.file !== file && !def.file.platform) deps.add(def.file);
 		};
 		forEachNode(file.program, (n) => {
 			if (n.kind === "Ident") add(n.name);
@@ -219,7 +246,7 @@ export class Corpus {
 	exportName(def: Def): string {
 		if (!this.exportNames) {
 			const count = new Map<string, number>();
-			for (const d of this.defs.values()) count.set(d.name, (count.get(d.name) ?? 0) + 1);
+			for (const d of this.defs.values()) if (!d.file.platform) count.set(d.name, (count.get(d.name) ?? 0) + 1);
 			this.exportNames = new Map([...this.defs.values()].map((d) => [d, count.get(d.name)! > 1 ? `${d.name}$${d.fqn.split(".").slice(0, -1).join("_")}` : d.name]));
 		}
 		return this.exportNames.get(def) ?? def.name;
@@ -381,6 +408,29 @@ export class Corpus {
 		const cls = this.resolveClass(type, file);
 		// Implementing an interface doesn't make a class its subclass, so its implementations are found by name.
 		return cls?.decl.interface ? "any" : cls;
+	}
+
+	private subclasses: Map<ClassInfo, ClassInfo[]> | undefined;
+
+	/** Whether instances of a class, or of a class extending it, have methods to bind; see bindMethods in src/as3/builtins.ts. */
+	hasInstanceMethods(cls: ClassInfo): boolean {
+		if (!this.subclasses) {
+			this.subclasses = new Map();
+			for (const c of this.allClasses()) {
+				const base = this.superclass(c);
+				if (base) this.subclasses.set(base, [...(this.subclasses.get(base) ?? []), c]);
+			}
+		}
+		const seen = new Set<ClassInfo>();
+		const work = [cls];
+		while (work.length) {
+			const c = work.pop()!;
+			if (seen.has(c)) continue;
+			seen.add(c);
+			if ([...c.members.values()].some((m) => m.kind === "method" && !m.static)) return true;
+			work.push(...(this.subclasses.get(c) ?? []));
+		}
+		return false;
 	}
 
 	/** Every class, file-private ones included. */
@@ -678,6 +728,21 @@ function addMembers(cls: ClassInfo, m: A.Definition): void {
 	for (const d of m.decl.decls) {
 		cls.members.set(d.name.name, { name: d.name.name, static: isStatic, private: isPrivate, kind, type: d.type, fn: null, owner: cls });
 	}
+}
+
+const PLATFORM_DIR = fileURLToPath(new URL("platform/", import.meta.url));
+let platformParsed: { path: string; src: string; program: A.Program }[] | undefined;
+
+/**
+ * The declarations of the Flash and Flex classes upstream uses, from converter/platform/, parsed once: like Flash's own
+ * playerglobal.swc, they give the converter each class's members and their types. A file there declares one package.
+ */
+function platformPrograms(): { path: string; src: string; program: A.Program }[] {
+	platformParsed ??= listAs3Files(PLATFORM_DIR).map((abs) => {
+		const src = readFileSync(abs, "utf8");
+		return { path: `platform/${relative(PLATFORM_DIR, abs).split(sep).join("/")}`, src, program: parse(src) };
+	});
+	return platformParsed;
 }
 
 /** Load every .as file from the `classes` folder of an upstream CoCX checkout. */
