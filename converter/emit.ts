@@ -697,7 +697,9 @@ class Emitter {
 			}
 			if (asset) {
 				if (d.type) this.replaceType(d.type);
-				// shortcut: an instance field gets a new class per instance; upstream's one (Component.Ronda) is never compared.
+				// shortcut: an instance field gets a new class per instance, once loadEmbeddedFiles has run. Upstream's one,
+				// Component.Ronda, is never compared, and nothing draws in its font, so the name "PF Ronda Seven" isn't given
+				// to the browser. Make it a static the field refers to if an instance embed's class or font matters.
 				this.edits.insert(d.end, ` = ${asset}`);
 				return;
 			}

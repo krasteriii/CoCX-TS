@@ -89,9 +89,9 @@ export async function loadEmbeddedFiles(read: (path: string) => Promise<Uint8Arr
 			embeddedFiles.set(source, BitmapData.fromRGBA(image.width, image.height, context.getImageData(0, 0, image.width, image.height).data));
 		}
 		else if (kind === "font" && attributes.fontName) {
-			// shortcut: a font the browser's sanitizer rejects is left out, so its text falls back to another font.
-			// Upstream's Shrewsbury-Titling_Bold.ttf is, for its cmap's searchRange; repairing that table would let it load.
+			// A font the browser's sanitizer still rejects is left out, so its text falls back to another font.
 			try {
+				repairCmap(bytes);
 				document.fonts.add(await new FontFace(attributes.fontName, bytes).load());
 			}
 			catch (error) {
@@ -100,4 +100,32 @@ export async function loadEmbeddedFiles(read: (path: string) => Promise<Uint8Arr
 		}
 		else embeddedFiles.set(source, bytes);
 	}));
+}
+
+/**
+ * Repairs, in place, what Chrome's font sanitizer rejects in upstream's Shrewsbury-Titling_Bold.ttf and Flash didn't
+ * check. Each format 4 cmap subtable gets the searchRange, entrySelector and rangeShift its segment count implies; the
+ * file has searchRange 2 for 2 segments. Its last segment, which maps only 0xFFFF, gets the specification's idDelta 1
+ * and idRangeOffset 0, mapping that non-character to the missing glyph; the file has the bytes "ngol" there. A font
+ * whose tables lie outside its bytes throws a RangeError.
+ */
+export function repairCmap(font: Uint8Array): void {
+	const v = new DataView(font.buffer, font.byteOffset, font.byteLength);
+	for (let i = 0; i < v.getUint16(4); i++) {
+		if (v.getUint32(12 + i * 16) !== 0x636d6170) continue; // "cmap"
+		const cmap = v.getUint32(12 + i * 16 + 8);
+		for (let j = 0; j < v.getUint16(cmap + 2); j++) {
+			const sub = cmap + v.getUint32(cmap + 8 + j * 8);
+			const segX2 = v.getUint16(sub + 6);
+			if (v.getUint16(sub) !== 4 || segX2 < 2) continue;
+			const searchRange = 2 ** (Math.floor(Math.log2(segX2 / 2)) + 1);
+			v.setUint16(sub + 8, searchRange);
+			v.setUint16(sub + 10, Math.log2(searchRange / 2));
+			v.setUint16(sub + 12, segX2 - searchRange);
+			// endCode, a pad, startCode, idDelta and idRangeOffset follow, segX2 bytes each but the pad.
+			if (v.getUint16(sub + 14 + segX2 + segX2) !== 0xffff) continue; // the last startCode
+			v.setInt16(sub + 14 + 3 * segX2, 1);
+			v.setUint16(sub + 14 + 4 * segX2, 0);
+		}
+	}
 }
