@@ -1467,6 +1467,38 @@ test("array.sortOn(...) becomes the runtime helper, and Array's sort options bec
 	assert.deepEqual(r.races.map((x: { id: number }) => x.id), [1, 2, 3]);
 });
 
+test("o.hasOwnProperty(k) becomes the runtime helper, which counts the getters o's class declares, as AS3 does", async () => {
+	// The shapes of Cock.validate, through Utils.validateNonNegativeNumberFields, and of the parser's aspect lookup.
+	const corpus = new Corpus([["classes/Cock.as", `package classes {
+	public class Cock {
+		private var _cockLength:Number = 5.5;
+		public var options:Object = {};
+
+		public function get cockLength():Number { return _cockLength; }
+
+		public function misspelled(fields:Array):Array {
+			var bad:Array = [];
+			for each (var field:String in fields) if (!this.hasOwnProperty(field)) bad.push(field);
+			return bad;
+		}
+
+		public function hasOption(key:String):Boolean { return options.hasOwnProperty(key); }
+	}
+}`]]);
+	const cock = convertFile(corpus, corpus.files.get("classes/Cock.as")!);
+	assert.deepEqual(cock.diagnostics, []);
+	has(`if (!hasOwnProperty(this, field)) bad.push(field);`, cock);
+	has(`return hasOwnProperty(this.options, key);`, cock);
+
+	const js = stripTypeScriptTypes(cock.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Cock } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	const c = new Cock();
+	assert.deepEqual(c.misspelled(["cockLength", "misspelled", "options", "cockLenght"]), ["cockLenght"]);
+	c.options.x = 1;
+	assert.equal(c.hasOption("x"), true);
+	assert.equal(c.hasOption("toString"), false);
+});
+
 test("a class that overrides one of a getter and setter gets the other, forwarding to the inherited one, as AS3 keeps it", async () => {
 	// The shapes of Monster's `long`, which monsters override only to read, SkinLayer's `set type`, and a Flash property.
 	const corpus = new Corpus([["classes/Part.as", `package classes {

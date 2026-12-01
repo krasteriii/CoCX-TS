@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { asType, ByteArray, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, LogEventLevel, NumberFormatter, Proxy, registerClass, sortOn, SortOptions, TraceTarget } from "../src/as3/builtins.ts";
+import { asType, ByteArray, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, hasOwnProperty, IllegalOperationError, implementInterfaces, isType, Log, LogEventLevel, NumberFormatter, Proxy, registerClass, sortOn, SortOptions, TraceTarget } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
 import { firstUse, initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
@@ -474,6 +474,24 @@ test("ByteArray reads a save file the Flash game wrote, and writes it back as Fl
 	assert.equal(copy.length, file.length);
 	copy.position = 0;
 	assert.deepEqual(copy.readObject(), save);
+});
+
+test("hasOwnProperty counts an instance's declared and inherited members, as AS3 does, but not statics or constructor", () => {
+	class Base { static count = 1; get long() { return "a cock"; } describe() { return this.long; } }
+	class Cock extends Base { length = 5.5; }
+	const c = new Cock();
+	for (const name of ["length", "long", "describe"]) assert.equal(hasOwnProperty(c, name), true, name);
+	for (const name of ["count", "constructor", "toString", "lenght"]) assert.equal(hasOwnProperty(c, name), false, name);
+	// A plain object and an array answer as JavaScript's own hasOwnProperty does.
+	assert.equal(hasOwnProperty({ constructor: 1, 2: "b" }, "constructor"), true);
+	assert.equal(hasOwnProperty({ 2: "b" }, 2), true);
+	assert.equal(hasOwnProperty({}, "toString"), false);
+	assert.equal(hasOwnProperty(["a"], "0"), true);
+	assert.equal(hasOwnProperty(["a"], "push"), false);
+	// A class has its own statics only, and null throws, as in AS3.
+	assert.equal(hasOwnProperty(Base, "count"), true);
+	assert.equal(hasOwnProperty(Cock, "count"), false);
+	assert.throws(() => hasOwnProperty(null as unknown as object, "x"), TypeError);
 });
 
 test("sortOn sorts by fields as AS3's Array.sortOn does: as strings by character code unless NUMERIC, ties broken by the next field", () => {

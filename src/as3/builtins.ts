@@ -157,6 +157,23 @@ export function sortOn<T>(array: T[], names: string | string[], options: number 
 	});
 }
 
+/**
+ * AS3's `o.hasOwnProperty(name)`; converted code calls it as `hasOwnProperty(o, name)`. On an instance, AS3 also counts
+ * the members its class declares or inherits, methods, getters and setters included, which JavaScript keeps on the
+ * class's prototype. `Utils.validateNonNegativeNumberFields` checks `Cock`'s getters so, and the parser finds a tag's
+ * aspect, as in `[monster.short]`, so. Statics and `constructor` don't count, as in AS3, nor do Array's methods. A
+ * class's own statics count on the class, but not those of the class above, which AS3 doesn't inherit.
+ */
+export function hasOwnProperty(o: object, name: unknown): boolean {
+	const key = String(name);
+	// Throws on null, as AS3 does.
+	if (Object.prototype.hasOwnProperty.call(o, key)) return true;
+	if (typeof o !== "object") return false;
+	for (let p = Object.getPrototypeOf(o); p && p !== Object.prototype && p !== Array.prototype; p = Object.getPrototypeOf(p))
+		if (key !== "constructor" && Object.prototype.hasOwnProperty.call(p, key)) return true;
+	return false;
+}
+
 /** AS3 `trace(...)`: arguments joined by spaces, like the Flash debug log. */
 export function trace(...args: unknown[]): void {
 	console.log(args.map(String).join(" "));
