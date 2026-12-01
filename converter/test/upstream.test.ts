@@ -10,7 +10,8 @@ import { stripTypeScriptTypes } from "node:module";
 import { ENTRY_POINT, loadUpstream, type Corpus, type SourceFile } from "../corpus.ts";
 import { convertFile } from "../emit.ts";
 import { tokenize } from "../lexer.ts";
-import { ErrorEvent, Event, IOErrorEvent, Keyboard, TextEvent } from "../../src/as3/builtins.ts";
+import { Keyboard } from "../../src/as3/builtins.ts";
+import { ErrorEvent, Event, IOErrorEvent, TextEvent } from "../../src/as3/flash/events.ts";
 import { XML } from "../../src/as3/xml.ts";
 
 const upstream = process.env.COCX_UPSTREAM;
@@ -52,6 +53,19 @@ test("the files reachable from CoC.as are the game, without the unused ones", { 
 		const used = tokenize(f.src).find((t) => t.type === "name" && brokenClasses.has(t.value));
 		assert.equal(used, undefined, `${f.path} uses ${used?.value}, which doesn't parse`);
 	}
+});
+
+test("every file the game builds converts to valid TypeScript with nothing left to convert by hand", { skip }, () => {
+	const left: string[] = [];
+	let files = 0;
+	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
+		const converted = convertFile(corpus(), file);
+		files++;
+		for (const d of converted.diagnostics) left.push(`${file.path}:${d.line} ${d.message}`);
+		assert.doesNotThrow(() => stripTypeScriptTypes(converted.code), file.path);
+	}
+	assert.equal(files, 1840);
+	assert.deepEqual(left, []);
 });
 
 test("BaseContent.as converts, with an instance version of each static method and accessor", { skip }, () => {
@@ -288,11 +302,11 @@ test("CoC's registerClassAlias calls convert, so a CockTypesEnum in a save's fla
 
 test("CockTypesEnum, which loads each cock in a save, converts, and no file the game builds still calls a class without new", { skip }, () => {
 	assert.deepEqual(convertFile(corpus(), corpus().files.get("classes/CockTypesEnum.as")!).diagnostics, []);
-	// AS3's cast `Foo(x)`: a class name called, not after `new`, `.` or `function`. FileReference is the one helper class upstream casts to.
+	// AS3's cast `Foo(x)`: a class name called, not after `new`, `.` or `function`, nor in metadata such as `[Event(name="draw")]`.
 	const castsIn = (file: SourceFile, code: string): string[] => {
 		const tokens = tokenize(code);
-		return tokens.flatMap((t, i) => t.type === "name" && tokens[i + 1]?.value === "(" && !["new", ".", "function"].includes(tokens[i - 1]?.value)
-			&& (corpus().resolveClass(t.value, file) || t.value === "FileReference") ? [`${file.path} ${t.value}`] : []);
+		return tokens.flatMap((t, i) => t.type === "name" && tokens[i + 1]?.value === "(" && !["new", ".", "function", "["].includes(tokens[i - 1]?.value)
+			&& corpus().resolveClass(t.value, file) ? [`${file.path} ${t.value}`] : []);
 	};
 	const left: string[] = [];
 	let found = 0;
@@ -300,7 +314,8 @@ test("CockTypesEnum, which loads each cock in a save, converts, and no file the 
 		const casts = castsIn(file, file.src);
 		if (!casts.length) continue;
 		found += casts.length;
-		left.push(...castsIn(file, convertFile(corpus(), file).code));
+		// The AS3 lexer doesn't read a JavaScript private name such as #bound; only the casts matter here.
+		left.push(...castsIn(file, convertFile(corpus(), file).code.replaceAll("#", "_")));
 	}
 	assert.equal(found, 7,"CockTypesEnum's two, Saves' FileReference, MainView's ComboBox and List's three ListItems");
 	assert.deepEqual(left, []);

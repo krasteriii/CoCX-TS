@@ -2,7 +2,7 @@
  * AS3 operators, loops and globals that JavaScript has no direct equivalent for.
  * The converter rewrites `x is T` to `isType(x, T)`, `x as T` to
  * `asType(x, T)`, `for each (v in o)` to `for (v of eachValue(o))`, and
- * `CONFIG::debug` to `CONFIG.debug`, and `[Embed]` fields to `embed(...)`.
+ * `CONFIG::debug` to `CONFIG.debug`. `[Embed]` fields become `embed(...)`, from embed.ts.
  * Interfaces get a runtime value from `defineInterface`, and implementing
  * classes call `implementInterfaces`. Every class calls `registerClass` with
  * its AS3 name, for `getQualifiedClassName` and `getDefinitionByName`.
@@ -12,9 +12,8 @@
  * the types of the `IExternalizable` interface that Enum implements,
  * `Keyboard`'s key codes, `SharedObject`, the local storage saves use,
  * `navigateToURL` with its `URLRequest`, `ByteArray`, whose AMF3 save
- * files are written in, `registerClassAlias`, which names the classes AMF3
- * stores, `FileReference`, which saves one as a file, and flash.events'
- * `Event`, `TextEvent`, `ErrorEvent` and `IOErrorEvent`.
+ * files are written in, and `registerClassAlias`, which names the classes AMF3
+ * stores. The display list and the other platform classes are in src/as3/flash/.
  */
 import { int, uint } from "./coerce.ts";
 import { escape as escapeXml, XML, XMLList } from "./xml.ts";
@@ -26,21 +25,6 @@ import { escape as escapeXml, XML, XMLList } from "./xml.ts";
  * platform code that gets rewritten by hand.
  */
 export const CONFIG = { debug: false, release: true, AIR: false, STANDALONE: false };
-
-/**
- * An `[Embed]` asset. The Flex compiler builds the file into the SWF as a
- * class, and `new Asset()` returns its content: a Bitmap, a ByteArray or a
- * font. Here each asset is still a class of its own, so `new` works and
- * nothing that checks it against null changes, but the class only names the
- * file: its path in the upstream checkout, such as "res/sprites/aiko.png",
- * and the metadata's other attributes. Loading the file is platform code.
- */
-export function embed(source: string, attributes: Readonly<Record<string, string>> = {}) {
-	return class EmbeddedAsset {
-		static readonly source = source;
-		static readonly attributes = attributes;
-	};
-}
 
 /** Each class's AS3 name, such as "classes.Scenes.NPCs::CelessScene", and each class by its dotted name. */
 const classNames = new Map<unknown, string>([[Map, "flash.utils::Dictionary"]]);
@@ -117,6 +101,28 @@ export function describeType(value: unknown): XML {
 		}
 	}
 	return XML.from(`${markup}</type>`);
+}
+
+/**
+ * AS3 binds a method to its instance whenever code takes the method as a value, as in
+ * `addEventListener(MouseEvent.CLICK, onClick)` or `addButton(0, "Next", camp.returnToCamp)`, and the same method of the
+ * same instance is the same closure each time, so removeEventListener finds it. JavaScript doesn't bind a method read
+ * off an object. So the class at the root of each game class hierarchy gets the field `#bound = bindMethods(this, Root)`,
+ * first in its body, which stores a bound copy of every method of the instance's classes, from its own class up to Root,
+ * on the instance. The override is the one bound. The copies aren't enumerable, so for-in, Object.keys and saves see
+ * only fields, and describeType still lists them as methods. Methods of the Flash classes in src/as3/flash/ aren't copied.
+ */
+export function bindMethods(instance: object, root: Function): true {
+	for (let proto = Object.getPrototypeOf(instance); proto; proto = Object.getPrototypeOf(proto)) {
+		for (const name of Object.getOwnPropertyNames(proto)) {
+			if (name === "constructor" || Object.hasOwn(instance, name)) continue;
+			// The descriptor's value, so no getter runs.
+			const value = Object.getOwnPropertyDescriptor(proto, name)!.value;
+			if (typeof value === "function") Object.defineProperty(instance, name, { value: value.bind(instance), writable: true, configurable: true });
+		}
+		if (proto === root.prototype) break;
+	}
+	return true;
 }
 
 /** AS3 `trace(...)`: arguments joined by spaces, like the Flash debug log. */
@@ -212,7 +218,7 @@ const define = (object: object, key: string, value: unknown) =>
  * flash.utils.ByteArray, with AMF3, the format Flash stores objects in. Saves writes a save file with writeObject and
  * reads one with readObject, EngineCore.clone copies an object through one, and GamedataExporter writes its export
  * with writeUTFBytes. As in Flash, each call writes or reads at `position` and moves it on, and reading past the end
- * throws. FileReference.save saves one as a file. Loading a file is platform code, which puts the bytes in with writeByte.
+ * throws. FileReference (src/as3/flash/net.ts) saves one as a file and loads one, putting the bytes in with writeByte.
  * shortcut: writeObject writes plain data, which is what saves hold: undefined, null, booleans, numbers, strings,
  * arrays with their named properties, objects, and enum values (see registerClassAlias). An object is written as its
  * own enumerable properties with no class name, as Flash writes a class it has no alias for, and a function as
@@ -254,6 +260,11 @@ export class ByteArray {
 
 	writeUTFBytes(value: string): void {
 		for (const b of new TextEncoder().encode(value)) this.writeByte(b);
+	}
+
+	/** The bytes as UTF-8 text, without a byte order mark, as Flash converts one: CoCLoader reads embedded XML this way. */
+	toString(): string {
+		return new TextDecoder().decode(new Uint8Array(this.#bytes));
 	}
 
 	writeObject(object: any): void {
@@ -521,111 +532,6 @@ export function navigateToURL(request: URLRequest, window: string | null = null)
 	const opened = globalThis.open?.(request.url ?? undefined, window ?? "_blank");
 	// The opened page can't reach back into the game through window.opener, as it couldn't reach a SWF.
 	if (opened) opened.opener = null;
-}
-
-/**
- * flash.net.FileReference, for save(). GamedataExporter saves its export as gamedata.js this way, and Saves saves a save
- * file in the STANDALONE build. Flash opens a dialog where the player picks where to save; here the file downloads,
- * under the name the call gives. A ByteArray is saved as its bytes, whatever its position, and anything else as UTF-8
- * text. Without a page, as in Node, nothing is saved.
- * shortcut: with no name, the browser picks one, where Flash's dialog asked the player. Only Saves' STANDALONE code passes
- * none. Saves' load-from-file also calls browse() and load() and listens for their events: that's platform code.
- */
-export class FileReference {
-	save(data: any, defaultFileName: string | null = null): void {
-		if (!globalThis.document) return;
-		let bytes: Uint8Array<ArrayBuffer>;
-		if (data instanceof ByteArray) {
-			const at = data.position;
-			data.position = 0;
-			bytes = Uint8Array.from({ length: data.length }, () => data.readUnsignedByte());
-			data.position = at;
-		}
-		else bytes = new TextEncoder().encode(String(data));
-		const link = document.createElement("a");
-		link.href = URL.createObjectURL(new Blob([bytes]));
-		link.download = defaultFileName ?? "";
-		link.click();
-		// Revoking the URL before the download has read it cancels the download in some browsers; FileSaver.js waits 40 s.
-		setTimeout(() => URL.revokeObjectURL(link.href), 40_000);
-	}
-}
-
-/**
- * flash.events.Event, and the events game code and the loaders create: TextEvent, for DebugMenu's links and its Back
- * button, and ErrorEvent and IOErrorEvent, for a file CoCLoader couldn't load. Each is a browser Event, so an
- * EventTarget, such as an element of the view, can dispatch it, and it gets the browser's `target`, `currentTarget`,
- * `preventDefault()` and `stopImmediatePropagation()`. Flash's constructor takes `bubbles` and `cancelable` as arguments,
- * where the browser's takes an object. The constants are the ones the game names. As in Flash, toString lists the
- * event's properties, as in `[IOErrorEvent type="ioError" bubbles=false cancelable=false eventPhase=2 text="…" errorID=0]`:
- * CoCLoader and CharView log it for a file that didn't load.
- */
-export class Event extends globalThis.Event {
-	static readonly ADDED = "added";
-	static readonly ADDED_TO_STAGE = "addedToStage";
-	static readonly CHANGE = "change";
-	static readonly CLOSE = "close";
-	static readonly COMPLETE = "complete";
-	static readonly ENTER_FRAME = "enterFrame";
-	static readonly REMOVED_FROM_STAGE = "removedFromStage";
-	static readonly RESIZE = "resize";
-	static readonly SCROLL = "scroll";
-	static readonly SELECT = "select";
-
-	constructor(type: string, bubbles = false, cancelable = false) {
-		super(type, { bubbles, cancelable });
-	}
-
-	override toString(): string {
-		return formatEvent(this, "Event");
-	}
-}
-
-/** flash.events.TextEvent: a link clicked in a text field, whose `href` was "event:" followed by `text`. */
-export class TextEvent extends Event {
-	static readonly LINK = "link";
-	text: string;
-
-	constructor(type: string, bubbles = false, cancelable = false, text = "") {
-		super(type, bubbles, cancelable);
-		this.text = text;
-	}
-
-	override toString(): string {
-		return formatEvent(this, "TextEvent", "text");
-	}
-}
-
-/** flash.events.ErrorEvent: an error reported as an event, with its message in `text`. */
-export class ErrorEvent extends TextEvent {
-	static readonly ERROR = "error";
-	readonly errorID: number;
-
-	constructor(type: string, bubbles = false, cancelable = false, text = "", id = 0) {
-		super(type, bubbles, cancelable, text);
-		this.errorID = id;
-	}
-
-	override toString(): string {
-		return formatEvent(this, "ErrorEvent", "text", "errorID");
-	}
-}
-
-/** flash.events.IOErrorEvent: a file that couldn't be read. */
-export class IOErrorEvent extends ErrorEvent {
-	static readonly IO_ERROR = "ioError";
-
-	override toString(): string {
-		return formatEvent(this, "IOErrorEvent", "text", "errorID");
-	}
-}
-
-/** Flash's Event.formatToString: the class name, then each property, with strings in quotes. */
-function formatEvent(event: Event, className: string, ...extra: string[]): string {
-	// The browser reads NONE (0) outside a dispatch. Flash creates an event AT_TARGET (2), which a dispatcher that isn't on the display list leaves it at.
-	const fields: [string, unknown][] = [["type", event.type], ["bubbles", event.bubbles], ["cancelable", event.cancelable], ["eventPhase", event.eventPhase || 2]];
-	for (const name of extra) fields.push([name, (event as any)[name]]);
-	return `[${className}${fields.map(([name, value]) => typeof value === "string" ? ` ${name}="${value}"` : ` ${name}=${value}`).join("")}]`;
 }
 
 /**

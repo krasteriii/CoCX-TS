@@ -26,13 +26,13 @@ export interface Converted {
 const COERCE = "as3/coerce.ts";
 const BUILTINS = "as3/builtins.ts";
 const HELPERS = new Map([
-	["int", COERCE], ["uint", COERCE], ["isType", BUILTINS], ["asType", BUILTINS], ["cast", BUILTINS], ["eachValue", BUILTINS],
-	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", BUILTINS],
+	["int", COERCE], ["uint", COERCE], ["bindMethods", BUILTINS], ["isType", BUILTINS], ["asType", BUILTINS], ["cast", BUILTINS], ["eachValue", BUILTINS],
+	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", "as3/embed.ts"],
 	["registerClass", BUILTINS], ["getQualifiedClassName", BUILTINS], ["getDefinitionByName", BUILTINS], ["describeType", BUILTINS],
 	["IllegalOperationError", BUILTINS], ["ArgumentError", BUILTINS], ["NumberFormatter", BUILTINS], ["Log", BUILTINS], ["ILogger", BUILTINS], ["TraceTarget", BUILTINS],
 	["LogEventLevel", BUILTINS], ["Proxy", BUILTINS], ["IExternalizable", BUILTINS], ["IDataInput", BUILTINS], ["IDataOutput", BUILTINS],
-	["Keyboard", BUILTINS], ["SharedObject", BUILTINS], ["URLRequest", BUILTINS], ["navigateToURL", BUILTINS], ["Security", BUILTINS], ["ByteArray", BUILTINS], ["registerClassAlias", BUILTINS], ["FileReference", BUILTINS],
-	["Event", BUILTINS], ["TextEvent", BUILTINS], ["ErrorEvent", BUILTINS], ["IOErrorEvent", BUILTINS], ["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
+	["Keyboard", BUILTINS], ["SharedObject", BUILTINS], ["URLRequest", BUILTINS], ["navigateToURL", BUILTINS], ["Security", BUILTINS], ["ByteArray", BUILTINS], ["registerClassAlias", BUILTINS],
+	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
@@ -42,10 +42,9 @@ export const LOAD_ORDER_MODULE = "all.ts";
  * are types only, so they're not here: see mapType.
  */
 const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassName", "getDefinitionByName", "describeType", "XML", "XMLList",
-	"IllegalOperationError", "ArgumentError", "NumberFormatter", "Log", "TraceTarget", "LogEventLevel", "Proxy", "Keyboard", "SharedObject", "URLRequest", "navigateToURL", "Security", "ByteArray", "registerClassAlias", "FileReference",
-	"Event", "TextEvent", "ErrorEvent", "IOErrorEvent"]);
+	"IllegalOperationError", "ArgumentError", "NumberFormatter", "Log", "TraceTarget", "LogEventLevel", "Proxy", "Keyboard", "SharedObject", "URLRequest", "navigateToURL", "Security", "ByteArray", "registerClassAlias"]);
 /** The helper classes that `Foo(x)` casts to. Calling an Error class creates one instead, as in JavaScript, and XML(x) converts. */
-const CAST_HELPERS = new Set(["NumberFormatter", "TraceTarget", "Proxy", "Keyboard", "SharedObject", "URLRequest", "Security", "ByteArray", "FileReference", "Event", "TextEvent", "ErrorEvent", "IOErrorEvent"]);
+const CAST_HELPERS = new Set(["NumberFormatter", "TraceTarget", "Proxy", "Keyboard", "SharedObject", "URLRequest", "Security", "ByteArray"]);
 
 /**
  * The E4X methods of XML and XMLList (src/as3/xml.ts), by the type they return.
@@ -279,10 +278,14 @@ class Emitter {
 		this.imports.set(module, names);
 	}
 
-	/** Game definitions are imported from all.ts, never from their own file; see loadOrderModule. */
+	/**
+	 * Game definitions are imported from all.ts, never from their own file; see loadOrderModule. A Flash or Flex
+	 * definition is imported from its package's hand-written module, as flash.display.Sprite is from as3/flash/display.ts.
+	 */
 	private useDef(def: Def, mode: "value" | "type"): void {
 		if (def.file === this.file) return;
-		this.useModule(LOAD_ORDER_MODULE, def.name, mode, this.corpus.exportName(def));
+		if (def.file.platform) this.useModule(`as3/${def.fqn.split(".").slice(0, -1).join("/")}.ts`, def.name, mode);
+		else this.useModule(LOAD_ORDER_MODULE, def.name, mode, this.corpus.exportName(def));
 	}
 
 	private useHelper(name: string, mode: "value" | "type" = "value"): string {
@@ -468,6 +471,8 @@ class Emitter {
 			const as3Name = this.file.pkg ? `${this.file.pkg}::${c.name.name}` : c.name.name;
 			this.edits.insert(c.bodyStart + 1, ` static { ${this.useHelper("registerClass")}(${c.name.name}, ${JSON.stringify(as3Name)}); }`);
 		}
+		// AS3 keeps a method's instance when code takes the method as a value; see bindMethods. A game base class does it for its subclasses.
+		if (!c.interface && info && this.isGameRoot(c) && this.corpus.hasInstanceMethods(info)) this.edits.insert(c.bodyStart + 1, ` #bound = ${this.useHelper("bindMethods")}(this, ${c.name.name});`);
 		// Interfaces are values too, for `is` and `as`: see defineInterface in src/as3/builtins.ts.
 		const bases: string[] = [];
 		for (const t of c.extends) {
@@ -506,6 +511,14 @@ class Emitter {
 		}
 		if (implemented.length) this.staticBlock(c, `${this.useHelper("implementInterfaces")}(${c.name.name}, ${implemented.join(", ")});`);
 		if (info && !c.interface && this.corpus.initializesOnFirstUse(info)) this.staticBlock(c, `${this.useHelper("initOnFirstUse")}(${info.name});`);
+	}
+
+	/** Whether a class has no game class above it: no base class but Object, or a Flash one, or one the converter can't find. */
+	private isGameRoot(c: A.ClassDecl): boolean {
+		const base = c.extends[0];
+		if (!base || base.name === "Object") return true;
+		const def = this.corpus.resolve(base.name, this.file);
+		return !def || def.file.platform === true;
 	}
 
 	private eol(): string {
@@ -612,7 +625,7 @@ class Emitter {
 	/**
 	 * `[Embed(source="../../res/a.png")] var a:Class;` gets the value
 	 * `embed("res/a.png")`, which names the file by its path in the upstream
-	 * checkout; see embed in src/as3/builtins.ts. Null for forms upstream
+	 * checkout; see embed in src/as3/embed.ts. Null for forms upstream
 	 * doesn't use, which stay reported: a source rooted at "/", one outside
 	 * the checkout, or several variables or an initializer after the metadata.
 	 */
@@ -997,6 +1010,7 @@ class Emitter {
 				if (e.op !== "." || e.property.name === "*" || this.isXml(e.object, ctx)) this.e4xMember(e);
 				// AS3 reads `d.name` as the entry "name", as it does `d["name"]`. Writes and calls are handled before this.
 				else if (this.isDictionary(e.object, ctx)) this.edits.replace(e.object.end, e.end, `.get(${JSON.stringify(e.property.name)})`);
+				else this.platformMember(e, ctx);
 				return;
 			case "Index":
 				this.operand(e.object, ctx);
@@ -1094,6 +1108,16 @@ class Emitter {
 		const right = this.edits.take(this.src, e.right.start, e.right.end);
 		const r = isAtomic(e.right) ? right : `(${right})`;
 		this.edits.replace(e.start, e.end, `${left} = ${this.useHelper(slot as string)}(${left} ${e.op.slice(0, -1)} ${r})`);
+	}
+
+	/**
+	 * AS3 rejects a member its class doesn't declare, unless the class is dynamic. So on a value whose class is or extends a
+	 * Flash class, an undeclared member means converter/platform/ lacks it, and the hand-written class may too.
+	 */
+	private platformMember(e: A.Member, ctx: Ctx): void {
+		const cls = this.typeOf(e.object, ctx, true);
+		if (!cls || typeof cls !== "object" || !this.corpus.isSealedPlatformClass(cls) || this.corpus.findMember(cls, e.property.name)) return;
+		this.diag(e.property.start, `Unknown member "${e.property.name}" of ${cls.name}`);
 	}
 
 	private isDictionary(e: A.Expr, ctx: Ctx): boolean {
