@@ -125,6 +125,38 @@ export function bindMethods(instance: object, root: Function): true {
 	return true;
 }
 
+/** The options AS3's Array.sortOn takes that upstream uses. Converted code reads `Array.NUMERIC` as `SortOptions.NUMERIC`. */
+export class SortOptions {
+	static readonly CASEINSENSITIVE = 1;
+	static readonly DESCENDING = 2;
+	static readonly NUMERIC = 16;
+}
+
+/**
+ * AS3's `array.sortOn(names, options)`, which JavaScript's arrays don't have; converted code calls it as
+ * `sortOn(array, names, options)`. It sorts the array in place by a field of each element, or by several, each next
+ * one breaking ties, and returns it. Fields compare as strings, by character code, unless NUMERIC; CASEINSENSITIVE
+ * ignores case, and DESCENDING reverses the order. `options` is one number for every field, or one per field. A field
+ * named "@name" is that attribute of an XML element, as E4X reads it: DebugMenu sorts describeType's entries so.
+ * Elements whose fields are all equal keep their order, where Flash's sort, which isn't stable, may swap them.
+ */
+export function sortOn<T>(array: T[], names: string | string[], options: number | number[] = 0): T[] {
+	const fields = (typeof names === "string" ? [names] : names).map((name, i) => ({ name, flags: typeof options === "number" ? options : options[i] ?? 0 }));
+	const key = (item: any, name: string, flags: number): number | string => {
+		const value = name.startsWith("@") && typeof item?.attribute === "function" ? item.attribute(name.slice(1)) : item?.[name];
+		if (flags & SortOptions.NUMERIC) return Number(value);
+		return flags & SortOptions.CASEINSENSITIVE ? String(value).toLowerCase() : String(value);
+	};
+	return array.sort((a, b) => {
+		for (const { name, flags } of fields) {
+			const [x, y] = [key(a, name, flags), key(b, name, flags)];
+			const order = x < y ? -1 : x > y ? 1 : 0;
+			if (order) return flags & SortOptions.DESCENDING ? -order : order;
+		}
+		return 0;
+	});
+}
+
 /** AS3 `trace(...)`: arguments joined by spaces, like the Flash debug log. */
 export function trace(...args: unknown[]): void {
 	console.log(args.map(String).join(" "));

@@ -163,6 +163,30 @@ test("Stage.createRoot puts the main class on the stage before its constructor r
 	assert.equal((main as any).anything, 1, "a MovieClip takes any property");
 });
 
+test("addFrameScript's frame 0 script runs once the code creating the clip has finished, as Flash runs a one-frame clip's", async () => {
+	const ran: string[] = [];
+	// As CoC's constructor sets run(), which starts the game.
+	class Main extends MovieClip {
+		constructor() {
+			super();
+			this.addFrameScript(0, () => ran.push("run"), 1, () => ran.push("frame 1"));
+			ran.push("constructed");
+		}
+	}
+	new Main();
+	const removed = new MovieClip();
+	removed.addFrameScript(0, () => ran.push("removed"));
+	removed.addFrameScript(0, null);
+	ran.push("created");
+	await Promise.resolve();
+	assert.deepEqual(ran, ["constructed", "created", "run"]);
+	const late = new MovieClip();
+	await Promise.resolve();
+	late.addFrameScript(0, () => ran.push("late"));
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.deepEqual(ran, ["constructed", "created", "run"], "the clip doesn't enter its frame again");
+});
+
 test("a dragged sprite follows the pointer inside its bounds, and dropTarget is what's under the pointer", () => {
 	const stage = new Stage(800, 600);
 	const target = new Sprite();

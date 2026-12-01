@@ -6,7 +6,7 @@
  */
 import { posix } from "node:path";
 import type * as A from "./ast.ts";
-import { isConstantInit, type ClassInfo, type Corpus, type Def, type MemberInfo, type SourceFile } from "./corpus.ts";
+import { isConstantInit, isSuperCall, type ClassInfo, type Corpus, type Def, type MemberInfo, type SourceFile } from "./corpus.ts";
 import { lineCol } from "./lexer.ts";
 
 export interface Diagnostic {
@@ -25,6 +25,7 @@ export interface Converted {
 /** Hand-written runtime helpers, as paths under the TypeScript source root (`src/`). */
 const COERCE = "as3/coerce.ts";
 const BUILTINS = "as3/builtins.ts";
+const CONSTRUCT = "as3/construct.ts";
 const HELPERS = new Map([
 	["int", COERCE], ["uint", COERCE], ["bindMethods", BUILTINS], ["isType", BUILTINS], ["asType", BUILTINS], ["cast", BUILTINS], ["eachValue", BUILTINS],
 	["trace", BUILTINS], ["CONFIG", BUILTINS], ["defineInterface", BUILTINS], ["implementInterfaces", BUILTINS], ["embed", "as3/embed.ts"],
@@ -33,6 +34,8 @@ const HELPERS = new Map([
 	["LogEventLevel", BUILTINS], ["Proxy", BUILTINS], ["IExternalizable", BUILTINS], ["IDataInput", BUILTINS], ["IDataOutput", BUILTINS],
 	["Keyboard", BUILTINS], ["SharedObject", BUILTINS], ["URLRequest", BUILTINS], ["navigateToURL", BUILTINS], ["Security", BUILTINS], ["ByteArray", BUILTINS], ["registerClassAlias", BUILTINS],
 	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
+	["FIELDS", CONSTRUCT], ["initFields", CONSTRUCT], ["beforeSuper", CONSTRUCT], ["standIn", CONSTRUCT],
+	["sortOn", BUILTINS], ["SortOptions", BUILTINS],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
@@ -45,6 +48,8 @@ const AS3_GLOBAL_HELPERS = new Set(["int", "uint", "trace", "getQualifiedClassNa
 	"IllegalOperationError", "ArgumentError", "NumberFormatter", "Log", "TraceTarget", "LogEventLevel", "Proxy", "Keyboard", "SharedObject", "URLRequest", "navigateToURL", "Security", "ByteArray", "registerClassAlias"]);
 /** The helper classes that `Foo(x)` casts to. Calling an Error class creates one instead, as in JavaScript, and XML(x) converts. */
 const CAST_HELPERS = new Set(["NumberFormatter", "TraceTarget", "Proxy", "Keyboard", "SharedObject", "URLRequest", "Security", "ByteArray"]);
+/** The options of AS3's Array.sortOn that upstream uses, which SortOptions in src/as3/builtins.ts has. */
+const SORT_OPTIONS = new Set(["CASEINSENSITIVE", "DESCENDING", "NUMERIC"]);
 
 /**
  * The E4X methods of XML and XMLList (src/as3/xml.ts), by the type they return.
@@ -131,6 +136,8 @@ interface Ctx {
 	 * Members are reached through `self`, declared at the start of the method.
 	 */
 	alias: SelfAlias | null;
+	/** Code before super() that computes its arguments from the instance, which reaches the stand-in `early` instead; see constructorStart. */
+	early: A.Span[];
 }
 
 interface SelfAlias {
@@ -228,6 +235,8 @@ class Emitter {
 	private readonly imports = new Map<string, Map<string, { exported: string; mode: "value" | "type" }>>();
 	private readonly outPath: string;
 	private readonly aliases = new Map<number, SelfAlias>();
+	/** The class's instance fields' values, which go into its [FIELDS]() method; see earlyField. */
+	private fieldValues: { lines: string[]; after: number; indent: string } | null = null;
 
 	constructor(corpus: Corpus, file: SourceFile) {
 		this.corpus = corpus;
@@ -413,7 +422,7 @@ class Emitter {
 	}
 
 	private ctx(cls: ClassInfo | null, isStatic: boolean): Ctx {
-		return { cls, isStatic, scope: null, returnType: null, bodyStart: 0, methodStart: 0, alias: null };
+		return { cls, isStatic, scope: null, returnType: null, bodyStart: 0, methodStart: 0, alias: null, early: [] };
 	}
 
 	private attributes(d: A.ClassDecl | A.MethodDef | A.FieldDef, embedded = false): void {
@@ -473,6 +482,8 @@ class Emitter {
 		}
 		// AS3 keeps a method's instance when code takes the method as a value; see bindMethods. A game base class does it for its subclasses.
 		if (!c.interface && info && this.isGameRoot(c) && this.corpus.hasInstanceMethods(info)) this.edits.insert(c.bodyStart + 1, ` #bound = ${this.useHelper("bindMethods")}(this, ${c.name.name});`);
+		// AS3 sets a subclass's fields before its base class's constructor runs; see src/as3/construct.ts. After #bound, so they can hold bound methods.
+		if (!c.interface && info && this.isGameRoot(c) && this.corpus.hasEarlySubclass(info)) this.edits.insert(c.bodyStart + 1, ` #fields = ${this.useHelper("initFields")}(this, ${c.name.name});`);
 		// Interfaces are values too, for `is` and `as`: see defineInterface in src/as3/builtins.ts.
 		const bases: string[] = [];
 		for (const t of c.extends) {
@@ -499,10 +510,12 @@ class Emitter {
 				implemented.push(def.name);
 			}
 		}
+		this.fieldValues = null;
 		for (const m of c.members) {
 			if (c.interface && m.kind === "Method") this.interfaceMethod(m);
 			else this.definition(m, info, true);
 		}
+		if (this.fieldValues) this.fieldsMethod(info, this.fieldValues);
 		if (c.interface) {
 			const lineStart = this.src.lastIndexOf("\n", headStart - 1) + 1;
 			const indent = /^[ \t]*/.exec(this.src.slice(lineStart))![0];
@@ -569,13 +582,81 @@ class Emitter {
 		this.signature(fn, ctx, noReturnType);
 		if (!fn.body) return;
 		// AS3 calls super() implicitly; TypeScript requires it to be written, before anything else.
-		const callsSuper = fn.body.body.some((s) => s.kind === "ExprStmt" && s.expr.kind === "Call" && s.expr.callee.kind === "Super");
+		const callsSuper = fn.body.body.some(isSuperCall);
 		// Any base but Object, whose clause classDecl drops: a game class, a helper such as Proxy, or an unknown one.
 		const base = cls.decl.extends[0];
 		if (isConstructor && base && base.name !== "Object" && !callsSuper) this.edits.insert(fn.body.start + 1, " super();");
+		if (isConstructor && callsSuper) this.constructorStart(fn, cls, ctx);
 		this.body(fn, ctx);
 		const member = fn.name ? cls.members.get(fn.name.name) : undefined;
 		if (isStatic && member && isForwarded(member) && !m.modifiers.some((x) => x.name === "private")) this.instanceForwarder(m, cls);
+		if (fn.accessor && !isStatic) this.inheritedAccessorHalf(m, cls);
+	}
+
+	/**
+	 * AS3 keeps a property's getter and setter apart, so a class can override one and inherit the other. In JavaScript
+	 * they're one property, and a class that defines one hides the other it inherits: SkinLayer's `set type` alone made
+	 * `type` read undefined, and assigning to a property with only a getter throws. So the class gets the other half
+	 * too, right after the one it has, calling the inherited one through super.
+	 */
+	private inheritedAccessorHalf(m: A.MethodDef, cls: ClassInfo): void {
+		const fn = m.fn;
+		const name = fn.name!.name;
+		const other = fn.accessor === "get" ? "set" : "get";
+		if (this.corpus.hasAccessor(cls, name, other) || !this.corpus.inheritsAccessor(cls, name, other)) return;
+		const access = m.modifiers.find((x) => x.name === "private" || x.name === "protected")?.name;
+		const type = fn.accessor === "get" ? fn.returnType : fn.params[0]?.type;
+		const half = other === "get" ? `get ${name}() { return super.${name}; }`
+			: `set ${name}(value:${type ? this.mapType(type) : "any"}) { super.${name} = value; }`;
+		this.edits.insert(fn.end, ` ${access ? access + " " : ""}override ${half}`);
+	}
+
+	/**
+	 * A constructor's code before super() that uses the instance, which AS3 allows and JavaScript doesn't; see
+	 * src/as3/construct.ts. Statements that only act on the instance stay where they are, wrapped in
+	 * `beforeSuper(C, function (this: C) { ... });`, and initFields runs them before the base class's constructor, as AS3
+	 * did. When they declare variables, which super()'s arguments may use, or the arguments use the instance, they run
+	 * on a stand-in, `early`, whose fields initFields copies onto the instance. A method passed to super() becomes an
+	 * arrow function that calls it, because its bound copy doesn't exist yet. Runs before the body is converted, so the
+	 * wrapper comes before the `this.` a statement may start with.
+	 */
+	private constructorStart(fn: A.FunctionNode, cls: ClassInfo, ctx: Ctx): void {
+		const stmts = fn.body!.body;
+		const at = stmts.findIndex(isSuperCall);
+		const call = (stmts[at] as A.ExprStmt).expr as A.Call;
+		const locals = this.functionScope(fn, null).vars;
+		const instanceMember = (name: string): MemberInfo | null => {
+			const m = locals.has(name) ? null : this.corpus.findMember(cls, name);
+			return m && !m.static ? m : null;
+		};
+		const usesInstance = (node: unknown): boolean => {
+			let found = false;
+			walk(node, (n) => { found ||= n.kind === "This" || n.kind === "Super" || (n.kind === "Ident" && instanceMember(n.name) !== null); }, true);
+			return found;
+		};
+		const isMethod = (a: A.Expr): boolean => (a.kind === "Ident" ? instanceMember(a.name)
+			: a.kind === "Member" && a.op === "." && a.object.kind === "This" ? instanceMember(a.property.name) : null)?.kind === "method";
+		for (const a of call.args.filter(isMethod)) {
+			this.edits.insert(a.start, "(...args: any[]) => ");
+			this.edits.insert(a.end, "(...args)");
+		}
+		const before = stmts.slice(0, at);
+		const args = call.args.filter((a) => !isMethod(a));
+		if (!before.some(usesInstance) && !args.some(usesInstance)) return;
+		if (!this.corpus.hasGameBase(cls)) {
+			this.diag(call.start, "Code before super() that uses the instance is not converted yet where the base class isn't a game class");
+			return;
+		}
+		let declares = false;
+		for (const s of before) walk(s, (n) => { declares ||= n.kind === "Var" || n.kind === "FunctionDecl"; }, false);
+		if (!declares && !args.some(usesInstance)) {
+			this.edits.insert(before[0].start, `${this.useHelper("beforeSuper")}(${cls.name}, function (this: ${cls.name}) { `);
+			this.edits.insert(stmts[at].start, "}); ");
+			return;
+		}
+		if (locals.has("early")) this.diag(fn.start, "A local is named `early`, the name of the constructor's stand-in for `this` before super()");
+		this.edits.insert(fn.body!.start + 1, ` const early = ${this.useHelper("standIn")}(${cls.name});`);
+		ctx.early = [{ start: stmts[0].start, end: stmts[at].start }, ...args];
 	}
 
 	/** The instance member that forwards to a static, on the line after it. */
@@ -598,7 +679,9 @@ class Emitter {
 
 	private field(f: A.FieldDef, cls: ClassInfo): void {
 		const isStatic = f.modifiers.some((x) => x.name === "static");
-		const mods = this.modifiers(f.modifiers, f.decl.keyword.name === "const");
+		// A readonly field couldn't be given its value in [FIELDS]().
+		const early = !isStatic && this.corpus.hasGameBase(cls);
+		const mods = [early ? "declare" : "", this.modifiers(f.modifiers, f.decl.keyword.name === "const" && !early)].filter(Boolean).join(" ");
 		const asset = this.embedded(f);
 		this.attributes(f, asset !== null);
 		const start = f.modifiers[0]?.start ?? f.decl.keyword.start;
@@ -608,6 +691,10 @@ class Emitter {
 		f.decl.decls.forEach((d, i) => {
 			// `var a:int, b:int;` becomes two TypeScript fields.
 			if (i > 0) this.edits.replace(f.decl.decls[i - 1].end, d.start, `; ${mods ? mods + " " : ""}`);
+			if (early) {
+				this.earlyField(f, d, ctx, asset);
+				return;
+			}
 			if (asset) {
 				if (d.type) this.replaceType(d.type);
 				// shortcut: an instance field gets a new class per instance; upstream's one (Component.Ronda) is never compared.
@@ -620,6 +707,48 @@ class Emitter {
 				this.edits.replace(d.init.start, d.init.end, `${this.useHelper("lazy")}(() => (${init}))`);
 			}
 		});
+	}
+
+	/**
+	 * An instance field of a class with a game class above it. AS3 gives it its value before the base class's
+	 * constructor runs, and JavaScript sets a subclass's fields after; see src/as3/construct.ts. So the declaration
+	 * keeps only its type, with `declare`, and the value, or the AS3 default, goes into the class's [FIELDS]().
+	 */
+	private earlyField(f: A.FieldDef, d: A.Declarator, ctx: Ctx, asset: string | null): void {
+		if (d.type) this.replaceType(d.type);
+		// An untyped field is undefined, and set anyway so it's the instance's own, as before.
+		let value = asset ?? this.defaultValue(d.type) ?? "undefined";
+		if (d.init) {
+			this.expr(d.init, ctx);
+			this.coerce(d.init, this.resolveTy(d.type, this.file), ctx);
+			value = this.edits.take(this.src, d.init.start, d.init.end);
+			this.edits.replace(d.type?.end ?? d.name.end, d.init.end, "");
+		}
+		const lineStart = this.src.lastIndexOf("\n", f.start - 1) + 1;
+		this.fieldValues ??= { lines: [], after: f.end, indent: /^[ \t]*/.exec(this.src.slice(lineStart))![0] };
+		this.fieldValues.lines.push(`this.${d.name.name} = ${value};`);
+		this.fieldValues.after = f.end;
+	}
+
+	/**
+	 * The method that gives a class's instance fields their values, on the lines after its last one, or at the end of
+	 * the class when code follows that field on its line. `override` when a class above has one too.
+	 */
+	private fieldsMethod(cls: ClassInfo, values: { lines: string[]; after: number; indent: string }): void {
+		const src = this.src;
+		const eol = this.eol();
+		const inner = values.indent + (values.indent.startsWith(" ") ? "    " : "\t");
+		let override = false;
+		const seen = new Set<ClassInfo>();
+		for (let c = this.corpus.superclass(cls); c && !seen.has(c) && this.corpus.hasGameBase(c); c = this.corpus.superclass(c)) {
+			seen.add(c);
+			override ||= this.corpus.hasInstanceFields(c);
+		}
+		const body = values.lines.map((l) => inner + l + eol).join("");
+		const method = `${override ? "override " : ""}[${this.useHelper("FIELDS")}]() {${eol}${body}${values.indent}}`;
+		const nextLine = src.indexOf("\n", values.after);
+		if (nextLine >= 0 && /^\s*(\/\/.*)?$/.test(src.slice(values.after, nextLine))) this.edits.insert(nextLine + 1, values.indent + method + eol);
+		else this.edits.insert(cls.decl.bodyEnd, `${eol}${values.indent}${method}${eol}`);
 	}
 
 	/**
@@ -943,6 +1072,7 @@ class Emitter {
 				return;
 			case "This":
 				if (ctx.alias) this.diag(e.start, "`this` inside a nested function is not the instance in AS3 or TypeScript; check what it was meant to be");
+				else if (this.isEarly(ctx, e)) this.edits.replace(e.start, e.end, "early");
 				return;
 			case "Super":
 				return;
@@ -1000,6 +1130,12 @@ class Emitter {
 				this.newExpr(e, ctx);
 				return;
 			case "Member":
+				// AS3's Array.NUMERIC and the other options sortOn takes, which JavaScript's Array doesn't have.
+				if (e.op === "." && e.object.kind === "Ident" && e.object.name === "Array" && !this.lookup(ctx, "Array") && /^[A-Z_]+$/.test(e.property.name)) {
+					if (SORT_OPTIONS.has(e.property.name)) this.edits.replace(e.object.start, e.object.end, this.useHelper("SortOptions"));
+					else this.diag(e.start, `Array.${e.property.name} is not converted yet`);
+					return;
+				}
 				// A helper named with its package, as Enum names `flash.utils.describeType`.
 				if (e.op === "." && AS3_GLOBAL_HELPERS.has(e.property.name) && e.object.kind === "Member" && e.object.property.name === "utils"
 					&& e.object.object.kind === "Ident" && e.object.object.name === "flash" && !this.lookup(ctx, "flash")) {
@@ -1037,6 +1173,11 @@ class Emitter {
 		}
 	}
 
+	/** Whether code before super() reaches the instance's stand-in there; see constructorStart. */
+	private isEarly(ctx: Ctx, e: A.Span): boolean {
+		return ctx.early.some((r) => e.start >= r.start && e.start < r.end);
+	}
+
 	/** Add `this.` or `ClassName.` where AS3 reaches a member without one, and import what the name refers to. */
 	private ident(e: A.Ident, ctx: Ctx): void {
 		const name = e.name;
@@ -1059,7 +1200,7 @@ class Emitter {
 				return;
 			}
 			if (ctx.alias) ctx.alias.used = true;
-			this.edits.insert(e.start, ctx.alias ? "self." : "this.");
+			this.edits.insert(e.start, ctx.alias ? "self." : this.isEarly(ctx, e) ? "early." : "this.");
 			return;
 		}
 		const def = this.corpus.resolve(name, this.file);
@@ -1174,6 +1315,22 @@ class Emitter {
 		}
 		// AS3 finds Object's own methods, such as hasOwnProperty, unless the Dictionary has an entry of that name.
 		if (e.callee.kind === "Member" && e.callee.op === "." && this.isDictionary(e.callee.object, ctx)) this.diag(e.start, "Method call on a Dictionary is not converted yet");
+		// AS3's array.sortOn(...), which JavaScript's arrays don't have, becomes sortOn(array, ...). No game class has a sortOn.
+		if (e.callee.kind === "Member" && e.callee.op === "." && e.callee.property.name === "sortOn" && typeof (this.typeOf(e.callee.object, ctx) ?? "") === "string") {
+			const array = e.callee.object;
+			// Before the array is converted, so this comes before a `this.` it may start with.
+			this.edits.insert(array.start, `${this.useHelper("sortOn")}(`);
+			this.expr(array, ctx);
+			this.edits.replace(array.end, e.args[0]?.start ?? this.src.indexOf("(", e.callee.end) + 1, e.args.length ? ", " : "");
+			for (const a of e.args) this.expr(a, ctx);
+			return;
+		}
+		// AS3's error.getStackTrace() is JavaScript's error.stack. No game class has a getStackTrace.
+		if (e.callee.kind === "Member" && e.callee.op === "." && e.callee.property.name === "getStackTrace" && !e.args.length) {
+			this.operand(e.callee.object, ctx);
+			this.edits.replace(e.callee.object.end, e.end, ".stack");
+			return;
+		}
 		if (e.callee.kind === "Member" && e.callee.op === "." && this.isXml(e.callee.object, ctx)) {
 			// `x.text()` calls XML's method, where `x.text` would be the children named "text".
 			this.operand(e.callee.object, ctx);

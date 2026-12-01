@@ -460,8 +460,8 @@ export class Corpus {
 
 	private subclasses: Map<ClassInfo, ClassInfo[]> | undefined;
 
-	/** Whether instances of a class, or of a class extending it, have methods to bind; see bindMethods in src/as3/builtins.ts. */
-	hasInstanceMethods(cls: ClassInfo): boolean {
+	/** Whether `test` holds for a class or a class extending it. */
+	private inHierarchy(cls: ClassInfo, test: (c: ClassInfo) => boolean): boolean {
 		if (!this.subclasses) {
 			this.subclasses = new Map();
 			for (const c of this.allClasses()) {
@@ -475,10 +475,66 @@ export class Corpus {
 			const c = work.pop()!;
 			if (seen.has(c)) continue;
 			seen.add(c);
-			if ([...c.members.values()].some((m) => m.kind === "method" && !m.static)) return true;
+			if (test(c)) return true;
 			work.push(...(this.subclasses.get(c) ?? []));
 		}
 		return false;
+	}
+
+	/** Whether instances of a class, or of a class extending it, have methods to bind; see bindMethods in src/as3/builtins.ts. */
+	hasInstanceMethods(cls: ClassInfo): boolean {
+		return this.inHierarchy(cls, (c) => [...c.members.values()].some((m) => m.kind === "method" && !m.static));
+	}
+
+	/** Whether a class has a game class above it, rather than none, a Flash one, or one the converter can't find. */
+	hasGameBase(cls: ClassInfo): boolean {
+		const base = this.superclass(cls);
+		return base !== null && !base.file.platform;
+	}
+
+	/**
+	 * Whether a class sets its fields or runs constructor code before its base class's constructor, as AS3 does and
+	 * JavaScript can't: one with a game class above it that has instance fields or statements before super(). Its
+	 * root's initFields does it; see src/as3/construct.ts.
+	 */
+	initializesEarly(cls: ClassInfo): boolean {
+		if (!this.hasGameBase(cls)) return false;
+		if (this.hasInstanceFields(cls)) return true;
+		const ctor = cls.decl.members.find((m): m is A.MethodDef => m.kind === "Method" && m.fn.name?.name === cls.name && !m.fn.accessor);
+		return (ctor?.fn.body?.body.findIndex(isSuperCall) ?? 0) > 0;
+	}
+
+	/** Whether a class itself declares the getter or the setter of an instance property. */
+	hasAccessor(cls: ClassInfo, name: string, half: "get" | "set"): boolean {
+		return classMembers(cls.decl).some((d) => d.kind === "Method" && d.fn.name?.name === name && d.fn.accessor === half && !d.modifiers.some((x) => x.name === "static"));
+	}
+
+	/**
+	 * Whether a class above this one has the getter or the setter of an instance property: as an accessor, or as a
+	 * variable, which only a Flash class can have there and its hand-written class has as both. A constant is only read.
+	 */
+	inheritsAccessor(cls: ClassInfo, name: string, half: "get" | "set"): boolean {
+		const seen = new Set<ClassInfo>();
+		for (let c = this.superclass(cls); c && !seen.has(c); c = this.superclass(c)) {
+			seen.add(c);
+			const m = c.members.get(name);
+			if (!m || m.static) continue;
+			if (m.kind === "field") return true;
+			if (m.kind === "const") return half === "get";
+			if (m.kind !== "accessor") return false;
+			if (this.hasAccessor(c, name, half)) return true;
+		}
+		return false;
+	}
+
+	/** Whether a class declares instance fields, not counting its ancestors'. */
+	hasInstanceFields(cls: ClassInfo): boolean {
+		return [...cls.members.values()].some((m) => (m.kind === "field" || m.kind === "const") && !m.static);
+	}
+
+	/** Whether a class extending this one initializes early, so this one, at the root, calls initFields. */
+	hasEarlySubclass(cls: ClassInfo): boolean {
+		return this.inHierarchy(cls, (c) => c !== cls && this.initializesEarly(c));
 	}
 
 	/** Every class, file-private ones included. */
@@ -632,6 +688,11 @@ const GAME_STATE = "classes.CoC";
 
 /** The game's entry point: the document class upstream's build compiles. */
 export const ENTRY_POINT = "classes/CoC.as";
+
+/** A statement that calls the base class's constructor, `super(...)`. */
+export function isSuperCall(s: A.Stmt): s is A.ExprStmt & { expr: A.Call } {
+	return s.kind === "ExprStmt" && s.expr.kind === "Call" && s.expr.callee.kind === "Super";
+}
 
 /**
  * A static initializer that can't have side effects or read anything: only

@@ -66,6 +66,7 @@ package flash.display {
 	// Dynamic, as in Flash: code can set any property on one. Upstream's have no timeline.
 	public dynamic class MovieClip extends Sprite {
 		public native function stop():void;
+		public native function addFrameScript(...args):void;
 	}
 
 	public class Stage extends DisplayObjectContainer {

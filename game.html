@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Corruption of Champions</title>
+	<style>
+		html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+	</style>
+</head>
+<body>
+	<!-- The converted game: run `npm run convert -- convert <upstream>` first. See README, "Running it". -->
+	<script type="module">
+		// all.ts first: it sets the order the game's modules load in.
+		import { CoC } from "./build/converted/all.ts";
+		import { loadEmbeddedFiles } from "./build/converted/as3/embed.ts";
+		import { Stage } from "./build/converted/as3/flash/display.ts";
+
+		await loadEmbeddedFiles(async (path) => {
+			const response = await fetch(`upstream/${path}`);
+			if (!response.ok) throw new Error(`upstream/${path}: ${response.status} ${response.statusText}`);
+			return new Uint8Array(await response.arrayBuffer());
+		});
+		// CoC.as: [SWF(width="1420", height="800", backgroundColor="#000000")]
+		new Stage(1420, 800, document.body).createRoot(CoC);
+	</script>
+</body>
+</html>

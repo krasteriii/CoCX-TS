@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { asType, ByteArray, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, LogEventLevel, NumberFormatter, Proxy, registerClass, TraceTarget } from "../src/as3/builtins.ts";
+import { asType, ByteArray, defineInterface, describeType, eachValue, getDefinitionByName, getQualifiedClassName, IllegalOperationError, implementInterfaces, isType, Log, LogEventLevel, NumberFormatter, Proxy, registerClass, sortOn, SortOptions, TraceTarget } from "../src/as3/builtins.ts";
 import { int, uint } from "../src/as3/coerce.ts";
 import { initOnFirstUse, lazy } from "../src/as3/statics.ts";
 import { createDefaultDict } from "../src/as3/DefaultDict.ts";
@@ -443,4 +443,22 @@ test("ByteArray reads a save file the Flash game wrote, and writes it back as Fl
 	assert.equal(copy.length, file.length);
 	copy.position = 0;
 	assert.deepEqual(copy.readObject(), save);
+});
+
+test("sortOn sorts by fields as AS3's Array.sortOn does: as strings by character code unless NUMERIC, ties broken by the next field", () => {
+	const names = [{ name: "b" }, { name: "B" }, { name: "a" }];
+	assert.equal(sortOn(names, "name"), names, "it sorts in place and returns the array");
+	assert.deepEqual(names.map((r) => r.name), ["B", "a", "b"]);
+	// Races.load sorts its races so.
+	assert.deepEqual(sortOn([{ name: "b" }, { name: "C" }, { name: "a" }], "name", SortOptions.CASEINSENSITIVE).map((r) => r.name), ["a", "b", "C"]);
+	// As strings, 10 sorts before 9; NUMERIC compares numbers. Player sorts race scores so, highest first.
+	assert.deepEqual(sortOn([["x", 9], ["y", 10], ["z", 2]], "1").map((r) => r[1]), [10, 2, 9]);
+	assert.deepEqual(sortOn([["x", 9], ["y", 10], ["z", 2]], "1", SortOptions.NUMERIC | SortOptions.DESCENDING).map((r) => r[0]), ["y", "x", "z"]);
+	// PerkTree breaks ties in distance by id; options may also be one per field, as in InputManager.
+	const perks = [{ distance: 2, id: 5 }, { distance: 1, id: 9 }, { distance: 2, id: 3 }];
+	assert.deepEqual(sortOn(perks, ["distance", "id"], SortOptions.NUMERIC).map((p) => p.id), [9, 3, 5]);
+	assert.deepEqual(sortOn(perks, ["distance", "id"], [SortOptions.NUMERIC, SortOptions.NUMERIC | SortOptions.DESCENDING]).map((p) => p.id), [9, 5, 3]);
+	// "@name" reads an XML element's attribute, as DebugMenu sorts describeType's entries.
+	const methods = [...XML.from(`<type><method name="b"/><method name="a"/></type>`).child("method")];
+	assert.deepEqual(sortOn(methods, "@name").map((m) => String(m.attribute("name"))), ["a", "b"]);
 });

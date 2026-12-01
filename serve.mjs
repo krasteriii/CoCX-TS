@@ -4,11 +4,18 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const port = Number(process.env.PORT ?? 5173);
+// URL prefix → folder, first match wins. Converted files import the AS3 helpers from build/converted/as3/, which are
+// src/as3/; upstream/ is the CoCX checkout the game was converted from, where game.html reads the files [Embed] names.
+const mounts = [
+	["build/converted/as3/", join(root, "src", "as3") + sep],
+	["upstream/", resolve(process.env.COCX_UPSTREAM ?? join(root, "upstream")) + sep],
+	["", root],
+];
 const contentTypes = {
 	".html": "text/html; charset=utf-8",
 	".css": "text/css; charset=utf-8",
@@ -22,8 +29,9 @@ const contentTypes = {
 createServer(async (request, response) => {
 	const url = new URL(request.url ?? "/", "http://localhost");
 	const relative = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname).replace(/^\/+/, "");
-	const file = normalize(join(root, relative));
-	if (!file.startsWith(root) || relative.includes("node_modules")) {
+	const [prefix, base] = mounts.find(([p]) => relative.startsWith(p));
+	const file = normalize(join(base, relative.slice(prefix.length)));
+	if (!file.startsWith(base) || relative.includes("node_modules")) {
 		response.writeHead(403).end("Forbidden");
 		return;
 	}
