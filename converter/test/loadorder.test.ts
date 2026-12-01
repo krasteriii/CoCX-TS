@@ -19,6 +19,7 @@ const SOURCES: Record<string, string> = {
 			public static function get instance():CoC { return _instance; }
 			public var saves:Object = { slot: 1 };
 			public var flags:Array = [0, 0, 3];
+			public var useables:Object = { skull: "imp skull" };
 			public function CoC() { _instance = this; }
 		}
 	}`,
@@ -34,6 +35,18 @@ const SOURCES: Record<string, string> = {
 		import classes.internals.Utils;
 		public class BaseContent extends Utils {
 			protected function get camp():Camp { return SceneLib.camp; }
+			protected static function get useables():Object { return CoC.instance.useables; }
+		}
+	}`,
+	// Reads the game through a static getter it inherits, named bare. Its static statements read only constants, so they still run while loading.
+	"classes/Scenes/Places/AdventurerGuild.as": `package classes.Scenes.Places {
+		import classes.BaseContent;
+		import classes.EnumValue;
+		public class AdventurerGuild extends BaseContent {
+			public static const slotDefs:Array = [useables.skull];
+			public static const GuildRanks:Array = [];
+			public static const RANK_COPPER:int = 1;
+			EnumValue.add(GuildRanks, RANK_COPPER, "COPPER");
 		}
 	}`,
 	"classes/Scenes/SceneLib.as": `package classes.Scenes {
@@ -67,18 +80,62 @@ const SOURCES: Record<string, string> = {
 		public class PerkType {
 			public static var LIBRARY:Object = {};
 			public var id:String;
+			public var buffs:String;
 			public function PerkType(id:String) {
 				if (LIBRARY[id]) CoC_Settings.error("Duplicate perk id " + id);
 				this.id = id;
 				LIBRARY[id] = this;
 			}
+			public function withBuffs(stat:String):PerkType { buffs = StatUtils.explainBuff(stat); return this; }
 		}
 	}`,
+	// Calls a method on what a static method returns. Alphabetically StatUtils comes after PerkLib.
 	"classes/PerkLib.as": `package classes {
 		public class PerkLib {
 			public static const AGILITY:PerkType = new PerkType("agility");
 			public static const SPEED:PerkType = new PerkType("speed");
 			public static const SPEED_AGAIN:PerkType = new PerkType("speed");
+			public static const FAST:PerkType = mk("fast").withBuffs("spe");
+			private static function mk(id:String):PerkType { return new PerkType(id); }
+		}
+	}`,
+	"classes/StatUtils.as": `package classes {
+		public class StatUtils {
+			public static function explainBuff(stat:String):String { return stat + " up"; }
+		}
+	}`,
+	// A constructor calling a method of its own that uses another class. Alphabetically Races comes before RaceTransformations.
+	"classes/Race.as": `package classes {
+		public class Race {
+			public var tfRace:String;
+			public function Race(name:String) { initRaceMemory(name); }
+			public function initRaceMemory(name:String):void { tfRace = RaceTransformations.raceTransform(name); }
+		}
+	}`,
+	"classes/RaceTransformations.as": `package classes {
+		public class RaceTransformations {
+			public static function raceTransform(name:String):String { return name + " transformation"; }
+		}
+	}`,
+	"classes/Races.as": `package classes {
+		import classes.Races.HumanRace;
+		public class Races {
+			public static const HUMAN:Race = new HumanRace();
+		}
+	}`,
+	"classes/Races/HumanRace.as": `package classes.Races {
+		import classes.Race;
+		public class HumanRace extends Race {
+			public function HumanRace() { super("human"); }
+		}
+	}`,
+	// Creates an [Embed] image: its file is read only once the classes have loaded, so this waits too.
+	"coc/view/CoCButton.as": `package coc.view {
+		import flash.display.Bitmap;
+		public class CoCButton {
+			[Embed(source="../../../res/ui/buttonBorder.png")]
+			private static const ButtonBorderImage:Class;
+			public static const BorderWidth:int = (new ButtonBorderImage() as Bitmap).bitmapData.width;
 		}
 	}`,
 	// Reads the game only once there is one, so it's safe while loading.
@@ -172,7 +229,10 @@ test("loaded through all.ts, the program runs: bases first, initializers after w
 		assert.equal(game.Ability.saveable(new game.Ability()), true, "is checks an interface through its sub-interface");
 		assert.equal(game.Ability.saveable(new game.EnumValue()), false);
 		assert.equal(game.PerkType.LIBRARY.agility, game.PerkLib.AGILITY);
+		assert.equal(game.PerkLib.FAST.buffs, "spe up", "what a method of a call's result uses loads first");
+		assert.equal(game.Races.HUMAN.tfRace, "human transformation", "what a constructor's call on this uses loads first");
 		assert.equal(game.Face.Types[game.Face.HUMAN], "HUMAN", "static statements run while loading");
+		assert.equal(game.AdventurerGuild.GuildRanks[game.AdventurerGuild.RANK_COPPER], "COPPER", "even in a class that waits, when they read nothing that does");
 		assert.equal(game.Inventory.made, 0, "SceneLib's statics wait for first use, as in AS3: there's no game yet");
 		assert.deepEqual(game.CoC_Settings.errors, ["Duplicate perk id speed"], "a read of the game behind a null check runs while loading");
 		new game.CoC();
@@ -181,16 +241,17 @@ test("loaded through all.ts, the program runs: bases first, initializers after w
 		assert.equal(new game.Bazaar().where(), "camp", "a scene reaches another through SceneLib");
 		assert.equal(game.Farm.pregnancy.type, 3, "a static reading the game through a constructor's call waits too");
 		assert.equal(game.FarmCorruption.PREGNANT_AT_START, true, "and so does one reading that static");
+		assert.deepEqual(game.AdventurerGuild.slotDefs, ["imp skull"], "and one reading the game through an inherited static getter");
 	}
 	finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
-test("a class waits for first use when anything its statics run reads the game, unless a null check of CoC.instance guards the read", () => {
+test("a class waits for first use when anything its statics run reads the game or creates an [Embed] asset, unless a null check of CoC.instance guards the read", () => {
 	const corpus = new Corpus(Object.entries(SOURCES));
-	const waiting = [...corpus.defs.values()].filter((d) => d.kind === "class" && corpus.initializesOnFirstUse(d)).map((d) => d.fqn);
-	assert.deepEqual(waiting.sort(), ["classes.Scenes.Farm", "classes.Scenes.FarmCorruption", "classes.Scenes.SceneLib"]);
+	const waiting = [...corpus.defs.values()].filter((d) => d.kind === "class" && !d.file.platform && corpus.initializesOnFirstUse(d)).map((d) => d.fqn);
+	assert.deepEqual(waiting.sort(), ["classes.Scenes.Farm", "classes.Scenes.FarmCorruption", "classes.Scenes.Places.AdventurerGuild", "classes.Scenes.SceneLib", "coc.view.CoCButton"]);
 });
 
 test("the entry point has to load all.ts first: entering through a base class's own file fails", async () => {

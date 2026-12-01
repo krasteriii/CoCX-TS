@@ -258,9 +258,10 @@ export class Corpus {
 	 * Whether a class's statics must wait for the class's first use, as AS3
 	 * runs them, rather than run at load time: true when its static
 	 * initializers, followed into everything they run, read the running game
-	 * (`CoC.instance`), which doesn't exist until the game has started. Also
-	 * true when they read a static of a class that waits, since that would run
-	 * its initializers at load time after all.
+	 * (`CoC.instance`), which doesn't exist until the game has started, or
+	 * create an `[Embed]` asset, whose file is read once the classes have
+	 * loaded. Also true when they read a static of a class that waits, since
+	 * that would run its initializers at load time after all.
 	 */
 	initializesOnFirstUse(cls: ClassInfo): boolean {
 		if (!this.firstUse) {
@@ -287,25 +288,37 @@ export class Corpus {
 	}
 
 	/**
-	 * What a class's static initializers read while loading, followed into
-	 * everything they run: whether they read the running game, and which
-	 * classes' static fields they read. `CoC.instance` is null while loading,
-	 * so code that runs only once it is set is skipped, as in
-	 * `if (CoC.instance && CoC.instance.mainView) ...`.
+	 * Whether a static statement of a class that waits for first use can still
+	 * run while loading, as the converted class runs it: when what it runs
+	 * reads neither the running game nor a static that waits.
 	 */
-	private readsAtLoad(cls: ClassInfo): { game: boolean; statics: Set<ClassInfo> } {
+	runsAtLoad(cls: ClassInfo, stmt: A.StaticInit): boolean {
+		const reads = this.readsAtLoad(cls, [stmt]);
+		return !reads.game && ![...reads.statics].some((c) => this.initializesOnFirstUse(c));
+	}
+
+	/**
+	 * What a class's static initializers, or `code` of it, read while loading,
+	 * followed into everything they run: whether they read the running game
+	 * or create an asset, and the classes whose static fields they read that
+	 * would wait with their class: those initialized with more than a
+	 * constant. `CoC.instance` is null while loading, so code that runs only
+	 * once it is set is skipped, as in `if (CoC.instance && CoC.instance.mainView) ...`.
+	 */
+	private readsAtLoad(cls: ClassInfo, code: unknown[] = staticInitializers(cls.decl)): { game: boolean; statics: Set<ClassInfo> } {
 		const statics = new Set<ClassInfo>();
 		let game = false;
-		const work: LoadTimeCode[] = staticInitializers(cls.decl).map((code) => ({ code, file: cls.file, cls }));
+		const work: LoadTimeCode[] = code.map((c) => ({ code: c, file: cls.file, cls }));
 		const seen = new Set<unknown>();
 		while (work.length && !game) {
 			const at = work.pop()!;
 			if (seen.has(at.code)) continue;
 			seen.add(at.code);
 			forEachNodeWhileLoading(at.code, (e) => this.isGameInstance(e, at.file), (n) => {
-				if (this.isGameInstance(n, at.file)) game = true;
+				if (this.isGameInstance(n, at.file) || this.createsAsset(n, at)) game = true;
 				const field = this.staticFieldRead(n, at);
-				if (field) statics.add(field.owner);
+				const init = field && this.fieldDecl(field)?.d.init;
+				if (init && !isConstantInit(init)) statics.add(field.owner);
 				work.push(...this.codeRunBy(n, at), ...this.instanceCodeRunBy(n, at));
 			});
 		}
@@ -315,6 +328,20 @@ export class Corpus {
 	/** Whether `e` is `CoC.instance`, the running game. */
 	private isGameInstance(e: any, file: SourceFile): boolean {
 		return e.kind === "Member" && e.op === "." && e.property.name === "instance" && e.object.kind === "Ident" && this.resolve(e.object.name, file)?.fqn === GAME_STATE;
+	}
+
+	/** Whether `n` creates an `[Embed]` asset, as `new Asset()`: the converted game reads assets' files only once its classes have loaded. */
+	private createsAsset(n: any, at: LoadTimeCode): boolean {
+		const m = n.kind === "New" ? this.staticFieldRead(n.callee, at) : null;
+		return !!m && !!this.fieldDecl(m)?.field.metadata.some((s) => m.owner.file.src.startsWith("[Embed", s.start));
+	}
+
+	/** A field member's declaration, and its declarator in it. */
+	private fieldDecl(m: MemberInfo): { field: A.FieldDef; d: A.Declarator } | null {
+		for (const field of classMembers(m.owner.decl)) {
+			if (field.kind === "Field") for (const d of field.decl.decls) if (d.name.name === m.name) return { field, d };
+		}
+		return null;
 	}
 
 	/** The static field node `n` reads, as `Cls.field` or a bare `field` in its class's code. */
@@ -351,9 +378,10 @@ export class Corpus {
 	 * The instance methods and accessors node `n` may run: a call `x.m()` or
 	 * `m()`, or a read or write of `x.p` or `p`. The receiver's declared type
 	 * picks the member, and overrides in subclasses count too. A receiver of
-	 * unknown type could be anything, so every class's member of that name counts.
+	 * unknown type could be anything, so every class's member of that name
+	 * counts, unless `knownOnly` leaves those out.
 	 */
-	private instanceCodeRunBy(n: any, at: LoadTimeCode): LoadTimeCode[] {
+	private instanceCodeRunBy(n: any, at: LoadTimeCode, knownOnly = false): LoadTimeCode[] {
 		const call = n.kind === "Call";
 		const target = call ? n.callee : n;
 		let name: string;
@@ -367,6 +395,7 @@ export class Corpus {
 			owner = this.receiverClass(target.object, at);
 		}
 		else return [];
+		if (knownOnly && owner === "any") return [];
 		const m = owner && owner !== "any" ? this.findMember(owner, name) : null;
 		if (owner !== "any" && (!m || m.static || m.kind === "field" || m.kind === "const" || (m.kind === "method" && !call))) return [];
 		if (!this.instanceMembers) {
@@ -388,6 +417,8 @@ export class Corpus {
 		while (e.kind === "Paren") e = e.expr;
 		if (e.kind === "This") return at.cls;
 		if (e.kind === "Super") return at.cls && this.superclass(at.cls);
+		if (e.kind === "New") return e.callee.kind === "Ident" ? this.resolveClass(e.callee.name, at.file) : "any";
+		if (e.kind === "Call") return this.returnClass(e.callee, at);
 		if (e.kind !== "Ident") return "any";
 		const locals = this.localsOf(at.fn);
 		if (locals.has(e.name)) return this.typeClass(locals.get(e.name)!, at.file);
@@ -398,6 +429,23 @@ export class Corpus {
 		const field = at.cls && this.findMember(at.cls, e.name);
 		// Otherwise a global the game doesn't define, such as Math or stage.
 		return field ? this.typeClass(field.type, field.owner.file) : null;
+	}
+
+	/** The class a call returns: what its method or function declares, or the class of a cast such as `PerkType(x)`. */
+	private returnClass(callee: A.Expr, at: LoadTimeCode): ClassInfo | "any" | null {
+		const locals = this.localsOf(at.fn);
+		let fn: MemberInfo | Def | null = null;
+		if (callee.kind === "Ident" && !locals.has(callee.name)) {
+			fn = (at.cls && this.findMember(at.cls, callee.name)) ?? this.resolve(callee.name, at.file);
+			if (fn?.kind === "class") return fn;
+		}
+		else if (callee.kind === "Member" && callee.op === ".") {
+			const o = callee.object;
+			const owner = (o.kind === "Ident" && !locals.has(o.name) && this.resolveClass(o.name, at.file)) || this.receiverClass(o, at);
+			fn = owner && owner !== "any" ? this.findMember(owner, callee.property.name) : null;
+		}
+		if (fn?.kind === "method") return this.typeClass(fn.type, fn.owner.file);
+		return fn?.kind === "function" ? this.typeClass(fn.type, fn.file) : "any";
 	}
 
 	private typeClass(type: A.TypeRef | null, file: SourceFile): ClassInfo | "any" | null {
@@ -450,7 +498,9 @@ export class Corpus {
 	/**
 	 * The other files that must finish loading before `file` can: the base
 	 * classes and interfaces it extends or implements, and whatever its load-time code uses, followed into
-	 * the constructors, static methods and static getters that code calls.
+	 * the constructors, static methods and static getters that code calls, and the instance methods and
+	 * accessors it calls on a receiver whose class is known, as `initRaceMemory()` in a constructor.
+	 * Receivers of unknown type are left out: every class's method of the name would make cycles.
 	 * Load-time code is static initializers, static statements and file-level
 	 * code, except the initializers of classes that initialize on first use.
 	 */
@@ -486,7 +536,7 @@ export class Corpus {
 					const def = this.resolve(n.name, at.file);
 					if (def) deps.add(def.file);
 				}
-				work.push(...this.codeRunBy(n, at));
+				work.push(...this.codeRunBy(n, at), ...this.instanceCodeRunBy(n, at, true));
 			});
 		}
 		deps.delete(file);
@@ -509,8 +559,8 @@ export class Corpus {
 				}
 			}
 		}
-		else if (n.kind === "Call" || n.kind === "Member") {
-			// A static method call, a bare call to a static of the class itself, or a static getter read.
+		else if (n.kind === "Call" || n.kind === "Member" || n.kind === "Ident") {
+			// A static method call or getter read, as `Cls.m()` or `Cls.p`, or bare in its class's code, inherited ones included.
 			const target = n.kind === "Call" ? n.callee : n;
 			let owner: ClassInfo | null = null;
 			let name: string | null = null;
@@ -518,7 +568,7 @@ export class Corpus {
 				owner = this.resolveClass(target.object.name, at.file);
 				name = target.property.name;
 			}
-			else if (target.kind === "Ident" && at.cls) {
+			else if (target.kind === "Ident" && at.cls && !this.localsOf(at.fn).has(target.name)) {
 				owner = at.cls;
 				name = target.name;
 			}
