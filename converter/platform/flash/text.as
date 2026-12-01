@@ -20,6 +20,8 @@ package flash.text {
 		public var maxChars:int;
 		public var restrict:String;
 		public var displayAsPassword:Boolean;
+		public var border:Boolean;
+		public var background:Boolean;
 		public var scrollV:int;
 		public var maxScrollV:int;
 		public native function setTextFormat(format:TextFormat, beginIndex:int = -1, endIndex:int = -1):void;

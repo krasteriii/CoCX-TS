@@ -276,6 +276,18 @@ test("scrollV runs from 1 to maxScrollV, the line that puts the last one at the 
 	assert.equal(tf.numLines, 2, "wrapped, 10 characters of about 6 pixels take two 30-pixel lines");
 });
 
+test("border and background exist, so UIUtils.setProperties sets them, and any value counts by its truth", () => {
+	const tf = new TextField();
+	assert.ok("border" in tf && "background" in tf, "setProperties skips a key the field doesn't have");
+	assert.equal(tf.border, false);
+	(tf as any).background = 0xffffff;
+	(tf as any).border = "true";
+	assert.equal(tf.background, true, "MainView's name box sets a colour, as AS3 coerces to true");
+	assert.equal(tf.border, true);
+	tf.background = false;
+	assert.equal(tf.background, false);
+});
+
 test("BitmapData keeps ARGB pixels, and copies, fills and draws as Flash does", () => {
 	const opaque = new BitmapData(4, 4, false, 0x80ff0000);
 	assert.equal(opaque.getPixel32(0, 0), 0xffff0000, "an opaque bitmap's alpha is always 0xFF");
