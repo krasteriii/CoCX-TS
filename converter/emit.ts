@@ -35,7 +35,7 @@ const HELPERS = new Map([
 	["Keyboard", BUILTINS], ["SharedObject", BUILTINS], ["URLRequest", BUILTINS], ["navigateToURL", BUILTINS], ["Security", BUILTINS], ["ByteArray", BUILTINS], ["registerClassAlias", BUILTINS],
 	["lazy", "as3/statics.ts"], ["initOnFirstUse", "as3/statics.ts"], ["firstUse", "as3/statics.ts"], ["XML", "as3/xml.ts"], ["XMLList", "as3/xml.ts"],
 	["FIELDS", CONSTRUCT], ["initFields", CONSTRUCT], ["beforeSuper", CONSTRUCT], ["standIn", CONSTRUCT],
-	["sortOn", BUILTINS], ["SortOptions", BUILTINS],
+	["sortOn", BUILTINS], ["SortOptions", BUILTINS], ["hasOwnProperty", BUILTINS],
 ]);
 
 /** The generated module every converted file imports game definitions from; its order is the load order. */
@@ -1342,6 +1342,16 @@ class Emitter {
 			this.expr(array, ctx);
 			this.edits.replace(array.end, e.args[0]?.start ?? this.src.indexOf("(", e.callee.end) + 1, e.args.length ? ", " : "");
 			for (const a of e.args) this.expr(a, ctx);
+			return;
+		}
+		// AS3's o.hasOwnProperty(k) also counts the members o's class declares, which JavaScript keeps on its prototype.
+		// It becomes hasOwnProperty(o, k). No game class has a hasOwnProperty.
+		if (e.callee.kind === "Member" && e.callee.op === "." && e.callee.property.name === "hasOwnProperty" && e.args.length === 1 && !this.isDictionary(e.callee.object, ctx)) {
+			const object = e.callee.object;
+			this.edits.insert(object.start, `${this.useHelper("hasOwnProperty")}(`);
+			this.expr(object, ctx);
+			this.edits.replace(object.end, e.args[0].start, ", ");
+			this.expr(e.args[0], ctx);
 			return;
 		}
 		// AS3's error.getStackTrace() is JavaScript's error.stack. No game class has a getStackTrace.
