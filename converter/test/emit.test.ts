@@ -1205,25 +1205,74 @@ test("flash.net.FileReference becomes the runtime helper, and saves a ByteArray 
 	assert.equal(resolveObjectURL(links[0].href), undefined, "the file's URL is let go once the download has read it");
 });
 
-test("flash.events.Event as a type is the browser's Event, and as a value it's still reported", () => {
-	// IncludeStmt's callback for CoCLoader.loadText, and the CoCLoader code that calls it.
-	const sources: [string, string][] = [["classes/Loads.as", `package classes {
+test("flash.events' Event, TextEvent, ErrorEvent and IOErrorEvent become the runtime helpers, which a browser EventTarget can dispatch", async () => {
+	// DebugMenu.testScene's Back button, which calls its link handler with a link event of its own, and CoCLoader.loadText,
+	// which hands a failed load to its callback as an ErrorEvent, which CharView logs.
+	const sources: [string, string][] = [["classes/Links.as", `package classes {
+	import flash.events.ErrorEvent;
 	import flash.events.Event;
+	import flash.events.IOErrorEvent;
+	import flash.events.TextEvent;
 
-	public class Loads {
-		public static function onText(success:Boolean, content:*, event:Event):void {}
+	public class Links {
+		public static var log:Array = [];
 
+		public static function back():void {
+			linkhandler(new TextEvent(TextEvent.LINK,false,false,"-1"));
+		}
+		public static function linkhandler(e:TextEvent):void {
+			log.push(e.text == "-1" ? "back" : e.text);
+		}
+		public static function loadText(callback:Function):void {
+			callback(false, null, new ErrorEvent("error",false,false,"Not found"));
+		}
+		public static function onText(success:Boolean, result:*, e:Event):void {
+			log.push(e.type + ": " + e);
+		}
+		public static function onIOError(e:IOErrorEvent):void {}
+		public static function asLink(e:Event):TextEvent {
+			return TextEvent(e);
+		}
 		public static function done():String {
-			onText(true, "", new Event("complete"));
 			return Event.COMPLETE;
 		}
 	}
 }`]];
 	const corpus = new Corpus(sources);
-	const loads = convertFile(corpus, corpus.files.get("classes/Loads.as")!);
-	has(`static onText(success:boolean, content:any, event:Event):void {}`, loads);
-	assert.doesNotMatch(loads.code, /import[^\n]*\bEvent\b/, "the global Event needs no import");
-	assert.deepEqual(loads.diagnostics.map((d) => [d.line, d.message]), [[8, 'Unknown name "Event"'], [9, 'Unknown name "Event"']]);
+	const links = convertFile(corpus, corpus.files.get("classes/Links.as")!);
+	assert.deepEqual(links.diagnostics, []);
+	has(`static onText(success:boolean, result:any, e:Event):void {`, links);
+	has(`Links.linkhandler(new TextEvent(TextEvent.LINK,false,false,"-1"));`, links);
+	has(`return cast(e, TextEvent);`, links);
+	const js = stripTypeScriptTypes(links.code).replaceAll(`"../as3/`, `"${new URL("../../src/as3/", import.meta.url).href}`);
+	const { Links } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+	Links.back();
+	Links.loadText(Links.onText);
+	assert.deepEqual(Links.log, ["back", `error: [ErrorEvent type="error" bubbles=false cancelable=false eventPhase=2 text="Not found" errorID=0]`]);
+	assert.equal(Links.done(), "complete");
+
+	const { Event, TextEvent, ErrorEvent, IOErrorEvent } = await import("../../src/as3/builtins.ts");
+	const link = new TextEvent(TextEvent.LINK, false, true, "camp");
+	assert.equal(Links.asLink(link), link);
+	assert.throws(() => Links.asLink(new Event(Event.CHANGE)), TypeError, "as in AS3, a cast to a class the value isn't throws");
+
+	// The view's text fields will be browser elements: an EventTarget dispatches these events as its own.
+	const text = new EventTarget();
+	const seen: string[] = [];
+	text.addEventListener(TextEvent.LINK, (e) => {
+		assert.equal(e, link);
+		assert.equal(e.target, text);
+		seen.push(String(e));
+		e.preventDefault();
+	});
+	assert.equal(text.dispatchEvent(link), false, "as in Flash, dispatchEvent returns false when a listener cancels the event");
+	assert.deepEqual(seen, [`[TextEvent type="link" bubbles=false cancelable=true eventPhase=2 text="camp"]`]);
+	assert.equal(link.text, "camp");
+
+	const io = new IOErrorEvent(IOErrorEvent.IO_ERROR, false, false, "Error #2035: URL Not Found.", 2035);
+	assert.ok(io instanceof ErrorEvent && io instanceof TextEvent && io instanceof Event && io instanceof globalThis.Event);
+	assert.equal(String(io), `[IOErrorEvent type="ioError" bubbles=false cancelable=false eventPhase=2 text="Error #2035: URL Not Found." errorID=2035]`);
+	assert.equal(String(new Event(Event.COMPLETE, true)), `[Event type="complete" bubbles=true cancelable=false eventPhase=2]`);
 });
 
 test("a cast like Kind(x) checks the type, since JavaScript can't call a class without new", async () => {

@@ -10,7 +10,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { ENTRY_POINT, loadUpstream, type Corpus, type SourceFile } from "../corpus.ts";
 import { convertFile } from "../emit.ts";
 import { tokenize } from "../lexer.ts";
-import { Keyboard } from "../../src/as3/builtins.ts";
+import { ErrorEvent, Event, IOErrorEvent, Keyboard, TextEvent } from "../../src/as3/builtins.ts";
 import { XML } from "../../src/as3/xml.ts";
 
 const upstream = process.env.COCX_UPSTREAM;
@@ -312,6 +312,17 @@ test("every Keyboard key code the game names is in the runtime helper", { skip }
 		if (!/\bKeyboard\b/.test(file.src)) continue;
 		for (const d of convertFile(corpus(), file).diagnostics) if (d.message.includes(`"Keyboard"`)) left.push(`${file.path}:${d.line} ${d.message}`);
 		for (const [, name] of file.src.matchAll(/\bKeyboard\.(\w+)/g)) if (!(name in Keyboard)) left.push(`${file.path}: Keyboard.${name}`);
+	}
+	assert.deepEqual(left, []);
+});
+
+test("no file the game builds reports Event, TextEvent, ErrorEvent or IOErrorEvent, and every constant it names on them is in the runtime helper", { skip }, () => {
+	const events: Record<string, object> = { Event, TextEvent, ErrorEvent, IOErrorEvent };
+	const left: string[] = [];
+	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
+		if (!/\b(Event|TextEvent|ErrorEvent|IOErrorEvent)\b/.test(file.src)) continue;
+		for (const d of convertFile(corpus(), file).diagnostics) if (/"(Event|TextEvent|ErrorEvent|IOErrorEvent)"/.test(d.message)) left.push(`${file.path}:${d.line} ${d.message}`);
+		for (const [, cls, name] of file.src.matchAll(/\b(Event|TextEvent|ErrorEvent|IOErrorEvent)\.([A-Z_]+)\b/g)) if (!(name in events[cls])) left.push(`${file.path}: ${cls}.${name}`);
 	}
 	assert.deepEqual(left, []);
 });
