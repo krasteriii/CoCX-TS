@@ -17,7 +17,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { ENTRY_POINT, loadUpstream } from "./corpus.ts";
-import { convertFile, LOAD_ORDER_MODULE, loadOrderModule, type Converted } from "./emit.ts";
+import { convertFile, EMBEDDED_FILES_MODULE, embeddedFilesModule, LOAD_ORDER_MODULE, loadOrderModule, type Converted } from "./emit.ts";
 
 function parseCommand(upstream: string): number {
 	const started = performance.now();
@@ -53,6 +53,8 @@ function convertCommand(upstream: string, args: string[]): number {
 		mkdirSync(out, { recursive: true });
 		writeFileSync(join(out, LOAD_ORDER_MODULE), loadOrderModule(corpus, files));
 		console.log(`Wrote ${join(out, LOAD_ORDER_MODULE)}, listing ${files.length} files in load order`);
+		// The files [Embed] names, which a page reads before it loads the game; see game.html.
+		writeFileSync(join(out, EMBEDDED_FILES_MODULE), embeddedFilesModule(corpus, files));
 	}
 	const results: Converted[] = [];
 	const invalid: string[] = [];

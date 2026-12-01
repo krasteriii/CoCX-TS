@@ -14,13 +14,16 @@ import { convertFile, LOAD_ORDER_MODULE, loadOrderModule } from "../emit.ts";
 const SOURCES: Record<string, string> = {
 	// The game object: its instance exists only once the game has started.
 	"classes/CoC.as": `package classes {
+		import classes.Scenes.SceneLib;
 		public class CoC {
 			private static var _instance:CoC;
 			public static function get instance():CoC { return _instance; }
 			public var saves:Object = { slot: 1 };
 			public var flags:Array = [0, 0, 3];
 			public var useables:Object = { skull: "imp skull" };
-			public function CoC() { _instance = this; }
+			public var context:Object;
+			// As StoryContext does, the game names SceneLib as a value, which runs its statics in AS3.
+			public function CoC() { _instance = this; context = { SceneLib: SceneLib }; }
 		}
 	}`,
 	"classes/internals/Utils.as": `package classes.internals {
@@ -236,8 +239,9 @@ test("loaded through all.ts, the program runs: bases first, initializers after w
 		assert.equal(game.Inventory.made, 0, "SceneLib's statics wait for first use, as in AS3: there's no game yet");
 		assert.deepEqual(game.CoC_Settings.errors, ["Duplicate perk id speed"], "a read of the game behind a null check runs while loading");
 		new game.CoC();
-		assert.equal(game.SceneLib.inventory.saves.slot, 1, "on first use, after the game started, they run");
-		assert.equal(game.Inventory.made, 1);
+		assert.equal(game.Inventory.made, 1, "on first use, after the game started, they run: here SceneLib named as a value");
+		assert.equal(game.SceneLib.inventory.saves.slot, 1);
+		assert.equal(game.CoC.instance.context.SceneLib, game.SceneLib);
 		assert.equal(new game.Bazaar().where(), "camp", "a scene reaches another through SceneLib");
 		assert.equal(game.Farm.pregnancy.type, 3, "a static reading the game through a constructor's call waits too");
 		assert.equal(game.FarmCorruption.PREGNANT_AT_START, true, "and so does one reading that static");

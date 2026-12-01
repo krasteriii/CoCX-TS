@@ -29,6 +29,18 @@ export function lazy<T>(init: () => T): T {
 	return pending as T;
 }
 
+/** Each waiting class's initializers, for firstUse. */
+const runs = new WeakMap<object, () => void>();
+
+/**
+ * A waiting class used as a value, as StoryContext's `{SceneLib: SceneLib}`: AS3 runs its static initializers on any
+ * use of its name, and only a read of a field `lazy` marked runs them here.
+ */
+export function firstUse<T extends object>(cls: T): T {
+	runs.get(cls)?.();
+	return cls;
+}
+
 /** Call at the end of the class body, after the fields `lazy` marked. */
 export function initOnFirstUse(cls: object): void {
 	const target = cls as Record<string, unknown>;
@@ -45,6 +57,7 @@ export function initOnFirstUse(cls: object): void {
 			target[name] = inits[i]();
 		});
 	};
+	runs.set(cls, run);
 	for (const name of fields) {
 		Object.defineProperty(cls, name, {
 			get() {
