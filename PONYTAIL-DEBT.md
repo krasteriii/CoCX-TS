@@ -1,0 +1,79 @@
+# Shortcut debt ledger
+
+Every `shortcut:` comment in the code, as of 2026-12-01 (commit `027e3b0`, which the line links point at). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
+
+To regenerate, search for line comments and doc-comment lines alike:
+
+```sh
+git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
+```
+
+## converter/corpus.ts
+
+- [corpus.ts:453](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/converter/corpus.ts#L453), a value typed `Object` is treated as plain data, so a property read runs no getter. ceiling: a class instance behind an `Object`-typed value. upgrade: make it `any` if one turns up.
+
+## converter/emit.ts
+
+- [emit.ts:101](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/converter/emit.ts#L101), Dictionary becomes a Map, which keeps `1` and `"1"` as separate keys. ceiling: AS3 merges them; fine while each Dictionary uses one key type. upgrade: a Map subclass that normalizes keys, if one mixes key types.
+- [emit.ts:160](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/converter/emit.ts#L160), a uint stored into an int gets no int() wrap. ceiling: a value above 2^31 stays positive, where AS3 wraps it negative. upgrade: revisit if a save editor allows such values.
+- [emit.ts:447](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/converter/emit.ts#L447), one name defined under two CONFIG flags keeps both definitions. ceiling: duplicate definitions. upgrade: none stated (relies on upstream having none). `no-trigger`
+- [emit.ts:700](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/converter/emit.ts#L700), an instance-field embed gets a new class per instance. ceiling: class identity and font name (only Component.Ronda, and nothing depends on either). upgrade: make it a static if the class or font matters.
+- [emit.ts:941](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/converter/emit.ts#L941), `catch (e:Error)` also catches thrown non-Errors. ceiling: AS3 lets those through. upgrade: test for Error too if EnumValue's string throw changes.
+- [emit.ts:1218](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/converter/emit.ts#L1218), `is Class` becomes `is Function`. ceiling: any plain function passes. upgrade: none stated (relies on the one getDefinitionByName use). `no-trigger`
+- [emit.ts:1380](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/converter/emit.ts#L1380), the Vector `fixed` argument is dropped. ceiling: no RangeError when a fixed-length Vector grows. upgrade: none stated. `no-trigger`
+- [emit.ts:1405](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/converter/emit.ts#L1405), String(x) turns a null XML into `"null"`. ceiling: AS3 stores null. upgrade: none stated. `no-trigger`
+- [emit.ts:1551](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/converter/emit.ts#L1551), int op int is typed as int. ceiling: results past 2^31. upgrade: none stated (same ceiling as :160, which names a trigger). `no-trigger`
+
+## src/as3/builtins.ts
+
+- [builtins.ts:46](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/builtins.ts#L46), an unregistered class or function reports its JavaScript name. ceiling: AS3 gives compiler-numbered names or `"Function"`. upgrade: none stated. `no-trigger`
+- [builtins.ts:75](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/builtins.ts#L75), describeType can't tell const from var or public from private, lists private members, and leaves out factory, extendsClass and metadata. ceiling: exact only for kFLAGS, CockTypesEnum and the debug tools. upgrade: none stated. `no-trigger`
+- [builtins.ts:179](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/builtins.ts#L179), NumberFormatter doesn't parse strings like `"1,234"`. upgrade: none stated. `no-trigger`
+- [builtins.ts:237](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/builtins.ts#L237), an instance of a registered class that isn't externalizable is written without its class name and read back as a plain object. upgrade: read and write it as its class if game code stores one.
+- [builtins.ts:254](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/builtins.ts#L254), writeObject handles plain data only; Date, Map and XML throw. upgrade: write the others if game code stores them.
+- [builtins.ts:471](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/builtins.ts#L471), Keyboard has only the keys a computer keyboard sends (no TV-remote, KEYNAME_ or STRING_ entries). upgrade: add them if game code names one.
+- [builtins.ts:495](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/builtins.ts#L495), SharedObject stores JSON, not AMF: NaN, ±Infinity and array holes come back as null, and dates and class instances come back as plain data. ceiling: plain-data saves; the property-count check has about 70 to spare. upgrade: switch to a format that keeps types if saves grow.
+- [builtins.ts:499](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/builtins.ts#L499), without localStorage (as in Node), a SharedObject lasts only as long as the process. upgrade: none stated. `no-trigger`
+- [builtins.ts:620](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/builtins.ts#L620), Log has no target filters, no logger cache and no `{0}` substitution. upgrade: none stated. `no-trigger`
+- [builtins.ts:643](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/builtins.ts#L643), the flags Proxy never calls callProperty or the for-in hooks. upgrade: add an `ownKeys` trap if game code loops over one.
+
+## src/as3/construct.ts
+
+- [construct.ts:35](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/construct.ts#L35), a constructor that throws before `super()` leaves a leftover entry that the next construction of that class picks up. upgrade: none stated. `no-trigger`
+
+## src/as3/flash/display.ts
+
+- [display.ts:177](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/flash/display.ts#L177), the width setter ignores rotation. upgrade: none stated. `no-trigger`
+- [display.ts:223](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/flash/display.ts#L223), a mask clips to its bounds, not its shape. ceiling: rectangles and StatOrbBar's circles. upgrade: none stated. `no-trigger`
+- [display.ts:569](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/flash/display.ts#L569), a bitmap fill always tiles and is never smoothed. upgrade: none stated. `no-trigger`
+- [display.ts:1125](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/flash/display.ts#L1125), copyPixels ignores alphaBitmapData. upgrade: none stated. `no-trigger`
+- [display.ts:1156](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/flash/display.ts#L1156), BitmapData.draw samples nearest-neighbour and ignores smoothing, colorTransform and blendMode; it draws only BitmapData and filled rectangles. upgrade: none stated. `no-trigger`
+
+## src/as3/flash/events.ts
+
+- [events.ts:295](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/flash/events.ts#L295), useWeakReference is ignored, so a listener keeps its object alive. ceiling: memory only. upgrade: none stated. `no-trigger`
+
+## src/as3/flash/filters.ts
+
+- [filters.ts:36](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/flash/filters.ts#L36), inner, knockout and hideObject shadows draw as a plain outer shadow. upgrade: none stated. `no-trigger`
+
+## src/as3/flash/net.ts
+
+- [net.ts:53](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/flash/net.ts#L53), save() with no file name lets the browser pick one, and browse() ignores file-type filters. upgrade: none stated. `no-trigger`
+
+## src/as3/flash/text.ts
+
+- [text.ts:134](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/flash/text.ts#L134), htmlText drops `<img>`, and `<li>` gets no bullet. upgrade: none stated. `no-trigger`
+- [text.ts:459](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/flash/text.ts#L459), TextField has no borderColor or backgroundColor. upgrade: add them if a field needs other colours.
+
+## src/as3/statics.ts
+
+- [statics.ts:41](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/statics.ts#L41), a static field read while initializers are still running is `undefined`, not its type's default. ceiling: an initializer that reads a later sibling. upgrade: none stated. `no-trigger`
+
+## src/as3/xml.ts
+
+- [xml.ts:13](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/xml.ts#L13), namespaces are ignored, and name() returns a string, not a QName. upgrade: revisit if converted code matches a namespaced name.
+- [xml.ts:283](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/xml.ts#L283), XML output is never indented (AS3 pretty-prints by default). upgrade: none stated. `no-trigger`
+- [xml.ts:303](https://github.com/krasteriii/CoCX-TS/blob/027e3b0512c7bf453bdcc27696360a8973180be8/src/as3/xml.ts#L303), `new XMLList(string)` doesn't parse its string. upgrade: none stated. `no-trigger`
+
+**35 markers, 23 with no trigger.**
