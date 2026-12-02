@@ -482,6 +482,9 @@ test("bindMethods keeps each method's instance, once per instance, as AS3's meth
 test("a DropShadowFilter draws as a CSS drop-shadow", () => {
 	const filter = new DropShadowFilter(4, 90, 0x000000, 0.5, 8, 8);
 	assert.equal(filter[CSS_FILTER](), "drop-shadow(0px 4px 4px rgba(0,0,0,0.5))");
+	// bit101's getShadow(2, true), which its scroll bar's track and buttons draw with.
+	const inner = new DropShadowFilter(2, 45, 0x000000, 1, 2, 2, 0.3, 1, true);
+	assert.equal(inner[CSS_FILTER](), "url(#as3-inner-shadow_1p41_1p41_0p5_0_0p3)", "CSS has no inset drop-shadow(), so an inner shadow is an SVG filter, named by its values");
 	const box = new DisplayObjectContainer();
 	box.filters = [filter];
 	assert.equal(box.filters[0], filter);
