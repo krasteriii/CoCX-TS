@@ -20,11 +20,11 @@ import { escape as escapeXml, XML, XMLList } from "./xml.ts";
 
 /**
  * AS3 conditional-compilation flags. Upstream's build sets them per target
- * (debug or release SWF, Flash standalone or Adobe AIR); this build is
- * neither Flash target, and the code behind those two flags is
- * platform code that gets rewritten by hand.
+ * (debug or release SWF, Flash standalone or Adobe AIR), always with one of the last two on. A page is the
+ * standalone target: only Saves reads STANDALONE, to save a file with FileReference and load one the player
+ * picks. AIR would also turn on the mobile build's settings and DragButton's touch code.
  */
-export const CONFIG = { debug: false, release: true, AIR: false, STANDALONE: false };
+export const CONFIG = { debug: false, release: true, AIR: false, STANDALONE: true };
 
 /** Each class's AS3 name, such as "classes.Scenes.NPCs::CelessScene", and each class by its dotted name. */
 const classNames = new Map<unknown, string>([[Map, "flash.utils::Dictionary"]]);

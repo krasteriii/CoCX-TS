@@ -57,7 +57,7 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 
 ## src/as3/flash/net.ts
 
-- [net.ts:53](https://github.com/krasteriii/CoCX-TS/blob/ba5732626ba3364e3c3c9046841feec192f090b7/src/as3/flash/net.ts#L53), save() with no file name lets the browser pick one, and browse() ignores file-type filters. upgrade: none stated. `no-trigger`
+- [net.ts:61](https://github.com/krasteriii/CoCX-TS/blob/e8a5e8b6c8470d0b9658e04bb1dfe190339caceb/src/as3/flash/net.ts#L61), save() with no file name lets the browser pick one, so Save to File's saves download under the browser's name; browse() ignores file-type filters. ceiling: upstream passes no filters. upgrade: ask with showSaveFilePicker, where the browser has it, if players can't tell their saves apart.
 
 ## src/as3/flash/text.ts
 
@@ -74,4 +74,4 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 - [xml.ts:283](https://github.com/krasteriii/CoCX-TS/blob/ba5732626ba3364e3c3c9046841feec192f090b7/src/as3/xml.ts#L283), XML output is never indented (AS3 pretty-prints by default). ceiling: upstream prints markup only in error messages. upgrade: indent if game code shows or saves XML text.
 - [xml.ts:303](https://github.com/krasteriii/CoCX-TS/blob/ba5732626ba3364e3c3c9046841feec192f090b7/src/as3/xml.ts#L303), `new XMLList(string)` doesn't parse its string. ceiling: upstream never calls it. upgrade: parse it if converted code does.
 
-**33 markers, 6 with no trigger.**
+**33 markers, 5 with no trigger.**
