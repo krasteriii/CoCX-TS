@@ -216,12 +216,12 @@ export class NumberFormatter {
 	}
 }
 
-/** The part of mx.logging's ILogger that upstream calls. */
+/** The part of mx.logging's ILogger that upstream calls. Extra arguments fill the message's `{0}`, `{1}` and on. */
 export interface ILogger {
 	readonly category: string;
-	debug(message: string): void;
-	info(message: string): void;
-	warn(message: string): void;
+	debug(message: string, ...rest: unknown[]): void;
+	info(message: string, ...rest: unknown[]): void;
+	warn(message: string, ...rest: unknown[]): void;
 }
 
 /**
@@ -637,6 +637,11 @@ export class TraceTarget {
 	includeTime = false;
 	includeCategory = false;
 	includeLevel = false;
+	#filters: string[] = ["*"];
+
+	/** The categories this target logs: whole names, or prefixes ending in `*`. As in Flex, null or [] means all. */
+	get filters(): string[] { return this.#filters; }
+	set filters(value: string[] | null) { this.#filters = value?.length ? value : ["*"]; }
 
 	logEvent(category: string, level: keyof typeof LogEventLevel, message: string): void {
 		const d = new Date();
@@ -651,24 +656,50 @@ export class TraceTarget {
 }
 
 const logTargets: TraceTarget[] = [];
+const loggers = new Map<string, ILogger>();
 
 /**
- * mx.logging.Log, for LoggerFactory. As in Flex, a logger writes nothing until
- * a target is added, and then passes each message to every target whose level
- * it reaches. A target's level is read per message, so setting it later works too.
- * shortcut: no target filters, no logger cache, and a message's `{0}` isn't filled from extra arguments.
- * Upstream adds one target, whose default filter takes every category. It never compares loggers and passes only a message.
- * Add them if game code filters a target, compares loggers or passes arguments.
+ * Flex's Log.categoryMatchInFilterList, quirks kept: a filter with `*` compares the category up to the character before
+ * it, so "a.b*" takes "a.x" too, and one without matches every category it starts with, such as "a" for "a.b".
+ */
+function inFilters(category: string, filters: string[]): boolean {
+	return filters.some((filter) => {
+		const star = filter.indexOf("*");
+		if (star === 0) return true;
+		const n = star < 0 ? category.length : star - 1;
+		return category.substring(0, n) === filter.substring(0, n);
+	});
+}
+
+/**
+ * mx.logging.Log, for LoggerFactory. As in Flex, getLogger gives one logger per category, which LoggerFactory's
+ * comment counts on. A logger writes nothing until a target is added, and then passes each message to every target
+ * whose level it reaches and whose filters take its category. Both are read per message, so setting them later works
+ * too. Extra arguments fill the message's `{0}`, `{1}` and on, as Flex's replace() does, `$` patterns included.
+ * shortcut: no InvalidCategoryError or InvalidFilterError for an empty category, or one or a filter with a character
+ * Flex rejects. LoggerFactory strips `::` from class names, so upstream's pass. Check them if game code builds one from
+ * other text.
  */
 export const Log = {
 	addTarget(target: TraceTarget): void {
 		logTargets.push(target);
 	},
+	removeTarget(target: TraceTarget): void {
+		for (let i = logTargets.indexOf(target); i >= 0; i = logTargets.indexOf(target)) logTargets.splice(i, 1);
+	},
 	getLogger(category: string): ILogger {
-		const at = (level: "DEBUG" | "INFO" | "WARN") => (message: string): void => {
-			for (const target of logTargets) if (LogEventLevel[level] >= target.level) target.logEvent(category, level, message);
+		let logger = loggers.get(category);
+		if (logger) return logger;
+		const at = (level: "DEBUG" | "INFO" | "WARN") => (message: string, ...rest: unknown[]): void => {
+			const targets = logTargets.filter((t) => LogEventLevel[level] >= t.level && inFilters(category, t.filters));
+			if (!targets.length) return;
+			// A function argument is called for each match, as AS3's replace() calls one.
+			rest.forEach((value, i) => { message = message.replace(new RegExp(`\\{${i}\\}`, "g"), value as string); });
+			for (const target of targets) target.logEvent(category, level, message);
 		};
-		return { category, debug: at("DEBUG"), info: at("INFO"), warn: at("WARN") };
+		logger = { category, debug: at("DEBUG"), info: at("INFO"), warn: at("WARN") };
+		loggers.set(category, logger);
+		return logger;
 	},
 };
 
