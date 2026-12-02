@@ -71,7 +71,7 @@ export function getDefinitionByName(name: string): any {
  * `method`, and EngineCore and DebugMenu list a scene's methods and variables.
  * Members are read from the JavaScript object without running a getter.
  * Methods and accessors come from the prototype chain first, so a method that
- * bindAllMethods copied onto the instance stays a method. Fields come from own
+ * bindMethods copied onto the instance stays a method. Fields come from own
  * enumerable properties. A field's `type` is its value's class, where AS3
  * gives the declared one.
  * shortcut: stripped types can't tell const from var or public from private, so a class's fields all read as

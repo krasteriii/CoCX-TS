@@ -1,5 +1,5 @@
-// Dev server for the prototype. Serves this folder and strips TypeScript types
-// from .ts files as they're requested, so the browser runs src/*.ts directly
+// Dev server for the converted game. Serves this folder and strips TypeScript types
+// from .ts files as they're requested, so the browser runs them directly
 // with no build step and no dependencies beyond Node itself.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -33,7 +33,7 @@ const contentTypes = {
 
 createServer(async (request, response) => {
 	const url = new URL(request.url ?? "/", "http://localhost");
-	const relative = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname).replace(/^\/+/, "");
+	const relative = url.pathname === "/" ? "game.html" : decodeURIComponent(url.pathname).replace(/^\/+/, "");
 	const [prefix, base] = mounts.find(([p]) => relative.startsWith(p));
 	const file = normalize(join(base, relative.slice(prefix.length)));
 	if (!file.startsWith(base) || relative.includes("node_modules")) {
@@ -56,5 +56,5 @@ createServer(async (request, response) => {
 		if (!missing) console.error(error);
 	}
 }).listen(port, "127.0.0.1", () => {
-	console.log(`CoCX TypeScript prototype running at http://localhost:${port}/`);
+	console.log(`CoCX running at http://localhost:${port}/`);
 });
