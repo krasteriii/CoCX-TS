@@ -1,6 +1,6 @@
 # Shortcut debt ledger
 
-Every `shortcut:` comment in the code, as of 2026-12-02 (commit `5518a41`, which the line links point at, except net.ts's at `4062db5`, where Save to File started asking where to save). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
+Every `shortcut:` comment in the code, as of 2026-12-02 (commit `5518a41`, which the line links point at, except net.ts's at `70b80fd`, where Save to File asks for a name in every browser). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
 
 To regenerate, search for line comments and doc-comment lines alike:
 
@@ -57,7 +57,7 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 
 ## src/as3/flash/net.ts
 
-- [net.ts:62](https://github.com/krasteriii/CoCX-TS/blob/4062db5765ce50412536817e5f7f4675dcee6510/src/as3/flash/net.ts#L62), in browsers without showSaveFilePicker (Firefox, Safari), save() downloads, and Save to File's saves, which pass no name, get the browser's name; save() dispatches no events and browse() ignores file-type filters. ceiling: upstream listens for no save events and passes no filters. upgrade: ask for a name with prompt() if those browsers' players can't tell their saves apart.
+- [net.ts:64](https://github.com/krasteriii/CoCX-TS/blob/70b80fd2c28db9bea2a5f741ae079c1881f74036/src/as3/flash/net.ts#L64), save() dispatches no events and browse() ignores file-type filters. ceiling: upstream listens for no save events and passes no filters. upgrade: add them if game code does.
 
 ## src/as3/flash/text.ts
 

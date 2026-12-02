@@ -469,7 +469,7 @@ test("Saves' Load File: a URLLoader asking for the picked file's name, once File
 	}
 });
 
-test("Saves' Save to File asks where to save, as Flash's dialog did, where the browser can, and downloads where it can't", async (t) => {
+test("Saves' Save to File asks where to save, as Flash's dialog did: with showSaveFilePicker where the browser has it, with prompt() where it doesn't", async (t) => {
 	// Saves.saveGameObject's STANDALONE code writes the save and calls save(bytes, null).
 	const bytes = new ByteArray();
 	bytes.writeObject({ data: { short: "Jay" } });
@@ -512,10 +512,21 @@ test("Saves' Save to File asks where to save, as Flash's dialog did, where the b
 		new FileReference().save(bytes, null);
 		await settled();
 		assert.deepEqual(downloads, [""], "a dialog that can't open downloads the file, under a name the browser picks");
+
+		// Firefox and Safari, which have no picker, ask for the name with prompt().
+		delete (globalThis as any).showSaveFilePicker;
+		let typed: string | null = null;
+		(globalThis as any).prompt = () => typed;
+		new FileReference().save(bytes, null);
+		assert.deepEqual(downloads, [""], "Cancel saves nothing");
+		typed = "";
+		new FileReference().save(bytes, null);
+		assert.deepEqual(downloads, ["", ""], "OK with no name still downloads, under a name the browser picks");
 	}
 	finally {
 		delete (globalThis as any).document;
 		delete (globalThis as any).showSaveFilePicker;
+		delete (globalThis as any).prompt;
 	}
 });
 
