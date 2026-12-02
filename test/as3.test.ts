@@ -231,6 +231,7 @@ test("Log writes nothing until a target is added, then traces what the target's 
 	target.level = LogEventLevel.WARN;
 	target.includeDate = target.includeTime = target.includeCategory = target.includeLevel = true;
 	Log.addTarget(target);
+	t.after(() => Log.removeTarget(target));
 	logger.debug("buffHost()");
 	logger.info("Loaded external");
 	logger.warn("Not found external");
@@ -241,6 +242,46 @@ test("Log writes nothing until a target is added, then traces what the target's 
 	logger.debug("buffHost()");
 	logger.info("Loaded external");
 	assert.deepEqual(lines.slice(1), ["buffHost()", "Loaded external"]);
+});
+
+test("Log gives one logger per category, sends each target only the categories its filters take, and fills {0} from extra arguments, as Flex does", (t) => {
+	const lines: string[] = [];
+	t.mock.method(console, "log", (text: string) => lines.push(text));
+	// LoggerFactory.getLogger's comment counts on this.
+	assert.equal(Log.getLogger("classes.Scenes.Camp"), Log.getLogger("classes.Scenes.Camp"));
+	const target = new TraceTarget();
+	target.includeCategory = true;
+	assert.deepEqual(target.filters, ["*"]);
+	Log.addTarget(target);
+	t.after(() => Log.removeTarget(target));
+	const log = (...categories: string[]): string[] => {
+		lines.length = 0;
+		for (const c of categories) Log.getLogger(c).warn("hi");
+		return lines.map((line) => line.split(" ")[0]);
+	};
+
+	target.filters = ["classes.Scenes.*"];
+	assert.deepEqual(log("classes.Scenes.Camp", "classes.Items.Armor"), ["classes.Scenes.Camp"]);
+	// Flex compares up to the character before the `*`, and a filter without one matches any category it starts with.
+	target.filters = ["classes.Scenes*"];
+	assert.deepEqual(log("classes.ScenesX", "classes.Scene.Camp", "classes.Scen"), ["classes.ScenesX", "classes.Scene.Camp"]);
+	target.filters = ["classes.Scenes.Camp"];
+	assert.deepEqual(log("classes.Scenes.Camp", "classes.Scenes", "classes.Scenes.Camp.Tent"), ["classes.Scenes.Camp", "classes.Scenes"]);
+	target.filters = null;
+	assert.deepEqual(target.filters, ["*"], "null means every category");
+
+	lines.length = 0;
+	const logger = Log.getLogger("classes.StatusEffects.TemporaryBuff");
+	logger.warn("{0} of {1}: {0}", "buffHost", 3);
+	logger.warn("{0} and {1}", "$&");
+	assert.deepEqual(lines, [
+		"classes.StatusEffects.TemporaryBuff buffHost of 3: buffHost",
+		"classes.StatusEffects.TemporaryBuff {0} and {1}",
+	], "every match is filled, a placeholder with no argument stays, and `$&` in an argument is the match, as in AS3's replace()");
+	Log.removeTarget(target);
+	lines.length = 0;
+	logger.warn("gone");
+	assert.deepEqual(lines, []);
 });
 
 test("SharedObject keeps one object per name and path, stored as AMF3 in localStorage, and stores them all when the page is hidden", async (t) => {

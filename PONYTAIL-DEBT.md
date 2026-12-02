@@ -1,6 +1,6 @@
 # Shortcut debt ledger
 
-Every `shortcut:` comment in the code, as of 2026-12-02 (commit `5518a41`, which the line links point at, except net.ts's at `70b80fd`, where Save to File asks for a name in every browser). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
+Every `shortcut:` comment in the code, as of 2026-12-02 (commit `5518a41`, which the line links point at, except net.ts's at `70b80fd`, where Save to File asks for a name in every browser, and builtins.ts' Log row at `48e9ae3`, where Log got Flex's logger cache, filters and `{0}` arguments). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
 
 To regenerate, search for line comments and doc-comment lines alike:
 
@@ -32,7 +32,7 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 - [builtins.ts:276](https://github.com/krasteriii/CoCX-TS/blob/5518a4195e9d6a5f0a0f869aebf65cce76a896bd/src/as3/builtins.ts#L276), writeObject handles plain data and enum values only; Date, Map and XML throw. readObject reads a named class's object as a plain object and throws on an externalizable class with no alias. upgrade: write the others if game code stores them.
 - [builtins.ts:493](https://github.com/krasteriii/CoCX-TS/blob/5518a4195e9d6a5f0a0f869aebf65cce76a896bd/src/as3/builtins.ts#L493), Keyboard has only the keys a computer keyboard sends (no TV-remote, KEYNAME_ or STRING_ entries). upgrade: add them if game code names one.
 - [builtins.ts:519](https://github.com/krasteriii/CoCX-TS/blob/5518a4195e9d6a5f0a0f869aebf65cce76a896bd/src/as3/builtins.ts#L519), without localStorage (as in Node), a SharedObject lasts only as long as the process. ceiling: only tests run there. upgrade: write a file if a Node run's saves must outlast it.
-- [builtins.ts:659](https://github.com/krasteriii/CoCX-TS/blob/5518a4195e9d6a5f0a0f869aebf65cce76a896bd/src/as3/builtins.ts#L659), Log has no target filters, no logger cache and no `{0}` substitution. ceiling: upstream adds one target, never compares loggers and passes only a message. upgrade: add them if game code filters a target, compares loggers or passes arguments.
+- [builtins.ts:679](https://github.com/krasteriii/CoCX-TS/blob/48e9ae3701be365ce71d6e2b73a1958ccf236c1e/src/as3/builtins.ts#L679), Log throws no InvalidCategoryError or InvalidFilterError for an empty category, or a category or filter with a character Flex rejects. ceiling: LoggerFactory strips `::` from class names, so upstream's categories pass. upgrade: check them if game code builds a category from other text.
 - [builtins.ts:683](https://github.com/krasteriii/CoCX-TS/blob/5518a4195e9d6a5f0a0f869aebf65cce76a896bd/src/as3/builtins.ts#L683), the flags Proxy never calls callProperty or the for-in hooks. upgrade: add an `ownKeys` trap if game code loops over one.
 
 ## src/as3/construct.ts
