@@ -53,14 +53,16 @@ export class URLLoader extends EventDispatcher {
 
 /**
  * flash.net.FileReference. save() hands the player a file: GamedataExporter saves its export as gamedata.js this way,
- * and Saves' "Save to File" a save. Flash opens a dialog where the player picks where to save; here the file
- * downloads, under the name the call gives. A ByteArray is saved as its bytes, whatever its position, and anything
- * else as UTF-8 text. browse() lets the player pick a file, dispatching SELECT, or CANCEL if they don't, and load()
- * then reads it into `data`, dispatching COMPLETE: Saves' "Load File" does this, then reads it again through a
- * URLLoader. Without a page, as in Node, nothing is saved and browse() picks nothing.
- * shortcut: with no name, the browser picks one, where Flash's dialog asked the player. Saves' "Save to File" passes
- * none, so a save downloads under that name. Ask with showSaveFilePicker, where the browser has it, if players can't
- * tell their saves apart. browse() ignores its file type filters; upstream passes none.
+ * and Saves' "Save to File" a save. As in Flash, a dialog asks the player where to save it, offering the name the call
+ * gives: showSaveFilePicker's, in browsers that have it. If the player closes it, nothing is saved. Elsewhere, or if
+ * the dialog can't open, the file downloads under that name. A ByteArray is saved as its bytes, whatever its
+ * position, and anything else as UTF-8 text. browse() lets the player pick a file, dispatching SELECT, or CANCEL if
+ * they don't, and load() then reads it into `data`, dispatching COMPLETE: Saves' "Load File" does this, then reads it
+ * again through a URLLoader. Without a page, as in Node, nothing is saved and browse() picks nothing.
+ * shortcut: a download with no name gets one the browser picks, and Saves' "Save to File" passes none, so in browsers
+ * without showSaveFilePicker (Firefox, Safari) a save downloads under that name. Ask for one with prompt() if their
+ * players can't tell their saves apart. save() dispatches no events, which upstream doesn't listen for, and browse()
+ * ignores its file type filters, which upstream doesn't pass.
  */
 export class FileReference extends EventDispatcher {
 	#file: File | null = null;
@@ -110,11 +112,24 @@ export class FileReference extends EventDispatcher {
 			data.position = at;
 		}
 		else bytes = new TextEncoder().encode(String(data));
-		const link = document.createElement("a");
-		link.href = URL.createObjectURL(new Blob([bytes]));
-		link.download = defaultFileName ?? "";
-		link.click();
-		// Revoking the URL before the download has read it cancels the download in some browsers; FileSaver.js waits 40 s.
-		setTimeout(() => URL.revokeObjectURL(link.href), 40_000);
+		const blob = new Blob([bytes]);
+		const download = () => {
+			const link = document.createElement("a");
+			link.href = URL.createObjectURL(blob);
+			link.download = defaultFileName ?? "";
+			link.click();
+			// Revoking the URL before the download has read it cancels the download in some browsers; FileSaver.js waits 40 s.
+			setTimeout(() => URL.revokeObjectURL(link.href), 40_000);
+		};
+		const page = globalThis as { showSaveFilePicker?: (options: { suggestedName?: string }) => Promise<FileSystemFileHandle> };
+		if (!page.showSaveFilePicker) return download();
+		page.showSaveFilePicker({ suggestedName: defaultFileName ?? undefined }).then(async (handle) => {
+			const out = await handle.createWritable();
+			await out.write(blob);
+			await out.close();
+		}).catch((e) => {
+			// AbortError: the player closed the dialog. Anything else, such as a click too long ago to open one, downloads.
+			if (e?.name !== "AbortError") download();
+		});
 	}
 }

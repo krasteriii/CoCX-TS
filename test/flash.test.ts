@@ -469,6 +469,56 @@ test("Saves' Load File: a URLLoader asking for the picked file's name, once File
 	}
 });
 
+test("Saves' Save to File asks where to save, as Flash's dialog did, where the browser can, and downloads where it can't", async (t) => {
+	// Saves.saveGameObject's STANDALONE code writes the save and calls save(bytes, null).
+	const bytes = new ByteArray();
+	bytes.writeObject({ data: { short: "Jay" } });
+	const downloads: string[] = [];
+	(globalThis as any).document = { createElement: () => ({ click() { downloads.push((this as any).download); } }) };
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const asked: (string | undefined)[] = [];
+	const written: Blob[] = [];
+	let closed = 0;
+	let refusal: DOMException | null = null;
+	(globalThis as any).showSaveFilePicker = async (options: { suggestedName?: string }) => {
+		asked.push(options.suggestedName);
+		if (refusal) throw refusal;
+		return { createWritable: async () => ({ write: async (b: Blob) => { written.push(b); }, close: async () => { closed++; } }) };
+	};
+	const settled = () => new Promise((resolve) => setImmediate(resolve));
+	try {
+		new FileReference().save(bytes, null);
+		await settled();
+		assert.deepEqual(asked, [undefined], "no name to offer, as Flash's dialog had none");
+		const copy = new ByteArray();
+		for (const b of new Uint8Array(await written[0].arrayBuffer())) copy.writeByte(b);
+		copy.position = 0;
+		assert.equal(copy.readObject().data.short, "Jay");
+		assert.equal(closed, 1, "closing the file is what writes it");
+
+		// GamedataExporter's export, which names its file.
+		new FileReference().save("let ExportedGamedata={}", "gamedata.js");
+		await settled();
+		assert.equal(asked[1], "gamedata.js");
+		assert.equal(await written[1].text(), "let ExportedGamedata={}");
+		assert.deepEqual(downloads, []);
+
+		refusal = new DOMException("The user aborted a request.", "AbortError");
+		new FileReference().save(bytes, null);
+		await settled();
+		assert.deepEqual(downloads, [], "closing the dialog saves nothing");
+
+		refusal = new DOMException("Must be handling a user gesture to show a file picker.", "SecurityError");
+		new FileReference().save(bytes, null);
+		await settled();
+		assert.deepEqual(downloads, [""], "a dialog that can't open downloads the file, under a name the browser picks");
+	}
+	finally {
+		delete (globalThis as any).document;
+		delete (globalThis as any).showSaveFilePicker;
+	}
+});
+
 test("[Embed] assets are Flex's asset classes: a Font for a font, a Bitmap for an image, a ByteArray for a file", async () => {
 	// Embedded files are registered as their classes load; this one loads alone, since decoding images and fonts takes a page.
 	const Model = embed("res/model.xml", { mimeType: "application/octet-stream" });
