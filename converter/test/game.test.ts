@@ -6,7 +6,7 @@
 // .github/workflows/ci.yml). Skipped otherwise.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -162,6 +162,48 @@ test("stats and their buffs survive a save file, written and read as Saves does"
 	assert.equal(loaded.str, saved.str);
 	assert.equal(loaded.tou, saved.tou);
 	assert.deepEqual([loaded.statStore.hasBuff("Racials"), loaded.statStore.hasBuff("Curse")], [true, true]);
+});
+
+test("Buff.loadFromObject reads the buffs a Flash save holds as [value, tag, options], and rejects anything else", { skip }, () => {
+	const { BuffableStat, Jsonable } = game;
+	const { ByteArray, isType } = as3;
+	// test/saves/Jay.coc, a level-102 character the Flash game saved, loaded into a new character as loadGameObject does.
+	const bytes = new ByteArray();
+	for (const b of readFileSync(new URL("../../test/saves/Jay.coc", import.meta.url))) bytes.writeByte(b);
+	bytes.position = 0;
+	const { stats } = bytes.readObject().data;
+	const jay = new game.Player();
+	jay.statStore.forEachStat((stat: any) => {
+		if (isType(stat, BuffableStat)) stat.removeAllBuffs();
+	});
+	for (const k in stats) {
+		const stat = jay.statStore.findStat(k);
+		if (stat && isType(stat, Jsonable)) stat.loadFromObject(stats[k], false);
+	}
+	assert.deepEqual(jay.strStat.mult.listBuffs().map((b: any) => b.tag), ["Mutagen", "Alchemical", "Racials"]);
+	// Her saved str, 452.4, also counts her perks' buffs, which aren't saved: loading perks re-adds them.
+	assert.equal(jay.str, 334.4, "80 training × (7.11 + 1) / 2 + 10");
+	// A Kitsune shrine meditation, +0.1 to int.mult and wis.mult for 4 days, comes back with its time left.
+	const shrine = jay.statStore.findBuffableStat("int.mult").findBuff("KitsuneShrine");
+	assert.deepEqual([shrine.value, shrine.rate, shrine.tick, shrine.text], [0.1, game.Buff.RATE_DAYS, 4, "Kitsune shrine Meditation"]);
+	assert.equal(jay.inte, 786.4, "100 core × 5.26 + 80 training × 3.13 + 10");
+	jay.statStore.advanceTime(game.Buff.RATE_DAYS, 4);
+	assert.deepEqual(jay.statStore.recentlyRemovedTags, { KitsuneShrine: true });
+	assert.equal(jay.inte, 772.4);
+
+	const stat = new game.Player().strStat.bonus;
+	// A save editor can write what Flash never would; AS3 reads the value as a number and the tick as an int.
+	stat.loadFromObject({ effects: [["5", "Edited", { rate: game.Buff.RATE_HOURS, tick: 4.7, text: "Edited", show: true, save: true }]] }, false);
+	assert.deepEqual([stat.findBuff("Edited").value, stat.findBuff("Edited").tick], [5, 4]);
+	assert.equal(stat.value, 5);
+	stat.loadFromObject({ effects: [[2, "Bare"]] }, false);
+	assert.deepEqual([stat.findBuff("Bare").rate, stat.findBuff("Bare").save], [game.Buff.RATE_PERMANENT, false],
+		"without options it's permanent, and BuffableStat creates it unsaved, so the next save drops it");
+	assert.throws(() => stat.loadFromObject({ effects: [{ tag: "x" }] }, false), (e) => e === "Not a valid Buff: [object Object]",
+		"AS3 throws a string, not an Error");
+	stat.loadFromObject({ effects: [{ tag: "x" }, [3, "Ok", {}]] }, true);
+	assert.deepEqual(stat.listBuffs().map((b: any) => [b.tag, b.value]), [["", 0], ["Ok", 3]],
+		"upstream's: ignoring the error still adds an empty buff in its place");
 });
 
 test("cocks measure, sort and remove as Creature does, and CockTypesEnum finds its constants by index and name", { skip }, () => {
