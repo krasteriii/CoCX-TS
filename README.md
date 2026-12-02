@@ -1,10 +1,7 @@
 # CoCX-TS
 CoCX by Fenoxo, Ormael, aimozg, Amygdala, Cmacleod42, Enterprise2001, Fake-Name, Gedan, Yoffy, Kitteh6660, Ashi, SoS, Prisoner416, Zeikfried, et al. But in TS.
 
-**Status:** two parts so far.
-
-- **A hand port of one scene.** The Bizarre Bazaar entrance from upstream's `classes/classes/Scenes/Places/Bazaar.as` is ported by hand, along with the smallest engine needed to play it. It runs in a browser page and headlessly in tests. Camp, exploration, combat and the NPCs the Bazaar links to are placeholders that keep the method names the scene calls.
-- **The start of an AS3-to-TypeScript converter** that you can re-run on upstream's code (see [The converter](#the-converter)). The game is built from the 1,840 upstream files reachable from `CoC.as`. The converter parses all of them, and all of them convert with nothing left to fix by hand. The Flash and Flex classes they use, display and input included, are written by hand in `src/as3/`. On the six Bazaar methods ported by hand, its output matches the hand port token for token.
+**Status:** an AS3-to-TypeScript converter that you can re-run on upstream's code (see [The converter](#the-converter)), and the game it converts. The game is built from the 1,840 upstream files reachable from `CoC.as`. The converter parses all of them, and all of them convert with nothing left to fix by hand. The Flash and Flex classes they use, display and input included, are written by hand in `src/as3/`.
 
 ## Running it
 
@@ -12,17 +9,17 @@ Needs Node.js 23.6 or newer. Node runs the `.ts` files directly by stripping the
 
 ```
 npm ci               # TypeScript, for type-checking only
-npm test             # headless playthroughs and AS3-behaviour checks
+npm test             # converter and AS3-behaviour checks
 npm run typecheck    # tsc, no output files
-npm run dev          # http://localhost:5173
+npm run dev          # http://localhost:5173, the converted game (below)
 ```
 
 `serve.mjs` is a small dev server that strips the types from each `.ts` file when the browser requests it.
 
-`game.html` runs the converted game. Convert it first (below), then start the server with `COCX_UPSTREAM` pointing at the upstream checkout, where the page reads the files `[Embed]` names. In PowerShell:
+`game.html`, which the server shows at `/`, runs the converted game. Convert it first (below), then start the server with `COCX_UPSTREAM` pointing at the upstream checkout, where the page reads the files `[Embed]` names. In PowerShell:
 
 ```
-$env:COCX_UPSTREAM = "C:\path\to\CoCX"; npm run dev    # http://localhost:5173/game.html
+$env:COCX_UPSTREAM = "C:\path\to\CoCX"; npm run dev    # http://localhost:5173
 ```
 
 The server serves the checkout at `upstream/`, or the repository's own `upstream/` folder if `COCX_UPSTREAM` isn't set. Converted files import the AS3 helpers from `build/converted/as3/`, which it serves from `src/as3/`. It also serves the checkout's `content/` and `res/` next to the page, as they'd be next to a SWF built in the checkout. `CoCLoader` reads `content/coc.xml`, the story file it includes, `res/icons.xml`, the icon sheets and the character view's files from there before falling back to its embedded copies, so a mod can replace them there.
@@ -44,22 +41,15 @@ $env:COCX_UPSTREAM = "C:\path\to\CoCX"; npm test
 
 ## Layout
 
-`src/classes/` mirrors `classes/classes/` in [upstream CoCX](https://github.com/Ormael13/CoCX), so a ported file sits at the same path it came from.
+The game's own code isn't in this repository: `convert` writes it from the upstream checkout into `build/converted/`, which git ignores.
 
 | File | What it is |
 |---|---|
-| `src/classes/Scenes/Places/Bazaar.ts` | The ported scene. It keeps the AS3 names, order, strings, flag IDs and loose `==` comparisons. |
-| `src/classes/Scenes/Places/Bazaar/BazaarGatekeeper.ts` | The gate guard's ported win and loss handlers. |
-| `src/classes/EngineCore.ts` | The text pane and 15 buttons, held as plain data. `addButton` keeps the AS3 signature and argument rules. |
-| `src/classes/BaseContent.ts` | Base class for scenes, and `bindAllMethods`, which keeps `this` on methods passed as callbacks. |
-| `src/classes/Parser/Parser.ts` | The three `[tags]` this scene uses. |
-| `src/as3/` | Helpers that restore AS3 behaviour: `int`/`uint` coercion, the `DefaultDict` flags table, a seedable `rand`, the `is`, `as`, `for each`, `trace`, `CONFIG::` and `[Embed]` replacements that converted code calls, runtime interfaces for `is` and `as`, AS3 class names for `getQualifiedClassName` and `getDefinitionByName`, `describeType`, the E4X `XML` and `XMLList` classes, AS3's `ArgumentError`, the Flash and Flex classes game logic uses (`IllegalOperationError`, `NumberFormatter`, `Log` with its `TraceTarget`, `Proxy`, the `IExternalizable` types, `Keyboard`, `SharedObject`, `navigateToURL`, `URLRequest`, `Security`, `ByteArray` with its AMF3 and `registerClassAlias`), `bindMethods`, which keeps a method's instance as AS3 does, `lazy`/`initOnFirstUse`/`firstUse` for statics that keep AS3's first-use timing, and `initFields`, `beforeSuper` and `standIn` in `construct.ts`, which build an object in AS3's order. |
+| `src/as3/` | Helpers that restore AS3 behaviour: `int`/`uint` coercion, the `is`, `as`, `for each`, `trace`, `CONFIG::` and `[Embed]` replacements that converted code calls, runtime interfaces for `is` and `as`, AS3 class names for `getQualifiedClassName` and `getDefinitionByName`, `describeType`, the E4X `XML` and `XMLList` classes, AS3's `ArgumentError`, the Flash and Flex classes game logic uses (`IllegalOperationError`, `NumberFormatter`, `Log` with its `TraceTarget`, `Proxy`, the `IExternalizable` types, `Keyboard`, `SharedObject`, `navigateToURL`, `URLRequest`, `Security`, `ByteArray` with its AMF3 and `registerClassAlias`), `bindMethods`, which keeps a method's instance as AS3 does, `lazy`/`initOnFirstUse`/`firstUse` for statics that keep AS3's first-use timing, and `initFields`, `beforeSuper` and `standIn` in `construct.ts`, which build an object in AS3's order. |
 | `src/as3/flash/`, `src/as3/mx/` | The Flash and Flex classes the display and input code uses, one module per package, written by hand from Adobe's documentation: the display list (`Sprite`, `Shape`, `MovieClip`, `Bitmap`, `BitmapData`, `Graphics`, `Stage`, `Loader`), `TextField` and its formats, Flash's events and `EventDispatcher`, `Point`, `Rectangle` and `Matrix`, `Timer`, `DropShadowFilter`, `Multitouch`, `URLLoader`, `FileReference`, AIR's `File` and `FileStream`, and Flex's `Tween` and easing functions. |
 | `src/as3/embed.ts` | `[Embed]` assets as Flex's asset classes, and `loadEmbeddedFiles`, which reads their files. |
-| `src/boot.ts` | Builds the scene singletons in a fixed order at startup. |
 | `game.html` | Starts the converted game from `build/converted/`. |
-| `src/ui/` | The HTML view that replaces `coc/view` and the bit101 components. |
-| `test/` | Headless playthroughs, a check that clicks never pass the event to scene code, checks of the hand-written Flash classes, and `golden/bazaar-entrance.txt`, a recorded run with seed 7. |
+| `test/` | Checks of the AS3 helpers and the hand-written Flash classes, and `saves/`, a save the Flash game wrote. |
 | `converter/` | The AS3-to-TypeScript converter and its tests. |
 
 ## The converter
@@ -110,7 +100,7 @@ It edits each file's original text instead of re-printing it, so comments, strin
   - **`TextField`** keeps its text as runs with full formats, so `text`, `htmlText`, `setTextFormat` and `defaultTextFormat` work headless too. It reads Flash's HTML: `<b>`, `<i>`, `<u>`, `<font>`, `<a>`, `<p>`, `<br>`, `<textformat>` and entities. `htmlText` gives back what it was set to, so `MainView`'s `htmlText +=` appends. As in Flash, the format still open at the end of the HTML becomes the default, which `MainView.setOutputText` checks to find an unclosed tag. An `event:` link dispatches `TextEvent.LINK`. In a page the browser lays the text out and measures it for `autoSize`, `textWidth`, `numLines` and `scrollV`; headless, a character is estimated at half its font size. A field of type `INPUT` is an `<input>`, or a `<textarea>` when multiline, with `maxChars`, `restrict` and `displayAsPassword`. `border` and `background` draw a 1-pixel border and a fill in `borderColor` and `backgroundColor`, Flash's black and white unless set. As in AS3 any value counts by its truth, and `MainView`'s name box, which `UIUtils.setProperties` sets only because the field has these properties, passes a colour for `background`. Upstream sets neither colour on a text field.
   - **`BitmapData`** keeps 32-bit ARGB pixels in JavaScript, so `CompositeLayer` recolours the character view pixel by pixel as in Flash. `copyPixels`, `fillRect` and `draw` blend as Flash does. `draw` takes a `BitmapData` or a display object's bitmaps and filled rectangles, which is all upstream draws.
   - The rest: `Point`, `Rectangle` and `Matrix`; `Timer` and `getTimer`; `Loader`, which shows an image file, and `URLLoader`, which reads a file as text or bytes; AIR's `File` and `FileStream` (see `FileReference` below); and Flex's `Tween` with the `Exponential` and `Elastic` easings, which animate the UI through `SimpleTween`. Where these leave something out, a `shortcut:` comment says what and why.
-- **Method closures.** AS3 binds a method to its instance whenever code takes it as a value, as in `addEventListener(MouseEvent.CLICK, onClick)` or `addButton(0, "Next", camp.returnToCamp)`, and gives the same closure each time, so `removeEventListener` finds it. JavaScript doesn't. So each class at the root of a game class hierarchy whose classes have methods gets `#bound = bindMethods(this, Root)` first in its body, which stores a bound copy of each of the instance's methods on it. The copies aren't enumerable, so saves, `for-in` and `describeType` still see only fields. The hand port's `BaseContent` does the same with `bindAllMethods`.
+- **Method closures.** AS3 binds a method to its instance whenever code takes it as a value, as in `addEventListener(MouseEvent.CLICK, onClick)` or `addButton(0, "Next", camp.returnToCamp)`, and gives the same closure each time, so `removeEventListener` finds it. JavaScript doesn't. So each class at the root of a game class hierarchy whose classes have methods gets `#bound = bindMethods(this, Root)` first in its body, which stores a bound copy of each of the instance's methods on it. The copies aren't enumerable, so saves, `for-in` and `describeType` still see only fields.
 - **`o.hasOwnProperty(name)`** becomes `hasOwnProperty(o, name)` from `src/as3/builtins.ts`. On an instance, AS3 also counts the members its class declares or inherits, getters and setters included, which JavaScript keeps on the class's prototype. Each monster is checked this way, through `Utils.validateNonNegativeNumberFields`, and the fight screen shows what the check finds. Most of what it checks are getters, such as `str` and `short`, so before, every fight screen showed a "/!\BUG! Monster is not correctly initialized!" line listing them as misspelt. The parser also finds a two-word tag's aspect this way. Statics and `constructor` don't count, as in AS3, and a plain object answers as JavaScript's own `hasOwnProperty` does. Upstream calls it 27 times.
 - **`error.getStackTrace()`**, an AS3 `Error` method JavaScript lacks, becomes `error.stack`, which holds the same. Upstream calls it 136 times, mostly in `catch` blocks that log an error. `CoCButton.clickErrorHandler` calls it too, to show a scene's error in the text pane under a Rescue button, as it does now in the page.
 - **Getters and setters.** AS3 keeps a property's getter and setter apart, so a class can override one and inherit the other. In JavaScript they're one property, and a class that defines one hides the other it inherits: `SkinLayer` overrides only `set type`, so `type` read `undefined`, and 65 monsters override only `get long`, so setting `long` would throw. So a class that has only one, where a class above has the other, gets the other right after it, forwarding to the inherited one, as `override get type() { return super.type; }`. A Flash class's property counts, as `Sprite`'s `width`. 76 halves are added.
@@ -126,7 +116,7 @@ It edits each file's original text instead of re-printing it, so comments, strin
 **Not done yet:**
 - **Running the converted game.** `game.html` starts it: it reads the `[Embed]` files `embedded.ts` lists with `loadEmbeddedFiles`, imports `all.ts`, and creates `CoC` on a 1420×800 stage, the size `CoC.as` declares, with `Stage.createRoot`. Every class loads, every asset is read, the item libraries build their items, and `MainView` draws its top buttons and text pane. Then `run`, which `CoC` sets as its frame script, starts the game: the main menu shows the title, disclaimer and credits, and its buttons work, as Instructions does. **New Game** runs character creation through to camp. From camp, exploring works, with its map of paths, and so does a fight: attacking, winning, and the gems, XP and item it drops. So do the inventory, Places and camp actions menus, waiting, sleeping to the next day, the appearance screen with the character view the settings can turn on, saving to a slot and loading it after a reload, and saving with Save to File and loading that file with Load File after a reload. Further on, a script in the page pressed random buttons a few thousand times, with a woman and with a man: every area's explore scene, the places on the Places menu, camp's menus, fights with attacks, spells, skills and items, and leveling up, through 53 days and to level 9. No click threw, and the man's save at day 28 loads back the same. Every fight screen showed a line listing the monster's getters as misspelt, which `hasOwnProperty` (above) fixes. Otherwise, the text the script checked for parser errors, `undefined` and `NaN` turned up only upstream's own: a `[(pc has clothes) ...]` tag in `Halkano` missing its `if`, and the stats screen's "0 / 0mL (NaN%)" cum production for a character without a cock. No other gaps are known right now.
 
-  Clicks keep upstream's rule: `CoCButton.click` calls its callback with no arguments, as `this._callback()`, so no scene function gets the click event. AS3 throws when a function gets more arguments than it declares, but JavaScript passes them silently: `PlayerAppearance.appearance(debug = false)`, a top-menu callback, would read the event as `debug`. The hand port's `DomView` follows the same rule, and `test/view.test.ts` checks it.
+  Clicks keep upstream's rule: `CoCButton.click` calls its callback with no arguments, as `this._callback()`, so no scene function gets the click event. AS3 throws when a function gets more arguments than it declares, but JavaScript passes them silently: `PlayerAppearance.appearance(debug = false)`, a top-menu callback, would read the event as `debug`.
 
 ## Licence
 

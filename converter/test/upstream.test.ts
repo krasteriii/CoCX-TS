@@ -134,37 +134,6 @@ test("three classes wait for first use: two read the running game while loading,
 	assert.ok(converted.code.includes("static { initOnFirstUse(SceneLib); }"));
 });
 
-// The six methods ported by hand in src/ must come out of the converter the
-// same, token for token (comments and spacing aside). The hand port is checked
-// by replaying a recorded playthrough, so matching it means the converted code
-// would play the same.
-const HAND_PORTED = ["findBazaar", "approachBazaarGuard", "enterTheBazaar", "initiateFightGuard", "winAgainstGuard", "enterTheBazaarAndMenu"];
-
-/** The tokens of a method declaration, from its name to its closing brace. */
-function methodTokens(tokens: string[], name: string): string[] {
-	const start = tokens.findIndex((t, i) => t === name && tokens[i + 1] === "(" && tokens[i - 1] !== ".");
-	assert.ok(start >= 0, `method ${name} not found`);
-	let depth = 0;
-	for (let i = tokens.indexOf("{", start); i < tokens.length; i++) {
-		if (tokens[i] === "{") depth++;
-		else if (tokens[i] === "}" && --depth === 0) return tokens.slice(start, i + 1);
-	}
-	throw new Error(`method ${name} never closes`);
-}
-
-/** Drop the `if (...) { ... }` statement that contains `marker`. */
-function withoutIf(tokens: string[], marker: string): string[] {
-	const at = tokens.indexOf(marker);
-	let start = at;
-	while (tokens[start] !== "if") start--;
-	let depth = 0;
-	for (let i = tokens.indexOf("{", at); i < tokens.length; i++) {
-		if (tokens[i] === "{") depth++;
-		else if (tokens[i] === "}" && --depth === 0) return [...tokens.slice(0, start), ...tokens.slice(i + 1)];
-	}
-	throw new Error("unbalanced braces");
-}
-
 test("every [Embed] the game builds converts, naming a file that exists in the checkout", { skip }, () => {
 	const paths: string[] = [];
 	for (const file of corpus().reachableFrom(ENTRY_POINT)) {
@@ -368,23 +337,6 @@ test("no file the game builds reports Event, TextEvent, ErrorEvent or IOErrorEve
 		for (const [, cls, name] of file.src.matchAll(/\b(Event|TextEvent|ErrorEvent|IOErrorEvent)\.([A-Z_]+)\b/g)) if (!(name in events[cls])) left.push(`${file.path}: ${cls}.${name}`);
 	}
 	assert.deepEqual(left, []);
-});
-
-test("converted Bazaar.as matches the hand port", { skip }, () => {
-	const converted = convertFile(corpus(), corpus().files.get("classes/Scenes/Places/Bazaar.as")!);
-	assert.deepEqual(converted.diagnostics, [], "nothing in Bazaar.as is left to convert by hand");
-	assert.doesNotThrow(() => stripTypeScriptTypes(converted.code));
-
-	const handPort = readFileSync(new URL("../../src/classes/Scenes/Places/Bazaar.ts", import.meta.url), "utf8");
-	// The hand port's placeholder methods start here; one of them uses a template literal the AS3 lexer doesn't read.
-	const handTokens = tokenize(handPort.slice(0, handPort.indexOf("// ---- Defined further down"))).map((t) => t.value);
-	const convertedTokens = tokenize(converted.code).map((t) => t.value);
-	for (const name of HAND_PORTED) {
-		let ours = methodTokens(convertedTokens, name);
-		// The prototype has no Tel'Adre, so the hand port leaves out the Niamh button.
-		if (name === "enterTheBazaarAndMenu") ours = withoutIf(ours, "NIAMH_STATUS");
-		assert.deepEqual(ours.join(" "), methodTokens(handTokens, name).join(" "), `${name} differs from the hand port`);
-	}
 });
 
 test("repairCmap fixes the cmap Chrome rejects in upstream's button font, and nothing else", { skip }, () => {
