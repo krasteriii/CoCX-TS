@@ -241,6 +241,16 @@ test("a TextField keeps its text as formatted runs, reading Flash's HTML", () =>
 	assert.equal(new TextFormat().bold, null, "a new TextFormat sets nothing");
 });
 
+test("an <li> is a bulleted paragraph, its bullet drawn but not part of the text", () => {
+	const tf = new TextField();
+	// PerkMenu lists a perk's requirements this way.
+	tf.htmlText = "Desc<ul><li>Requires level 6</li></ul>next";
+	assert.equal(tf.text, "Desc\rRequires level 6\rnext");
+	assert.equal(tf.defaultTextFormat.bullet, false, "a closed <li> leaves the default as it was");
+	tf.htmlText = "<li>open";
+	assert.equal(tf.defaultTextFormat.bullet, true, "an unclosed one stays open, as an unclosed <b> does");
+});
+
 test("autoSize fits a TextField to its text, keeping the side it names in place", () => {
 	const tf = new TextField();
 	tf.x = 100;

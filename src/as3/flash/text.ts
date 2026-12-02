@@ -22,6 +22,8 @@ export class TextFormat {
 	rightMargin: any;
 	indent: any;
 	leading: any;
+	/** Whether the paragraph is a list item, drawn with a bullet. Flash's constructor doesn't take it. */
+	bullet: any = null;
 
 	constructor(font: string | null = null, size: any = null, color: any = null, bold: any = null, italic: any = null, underline: any = null, url: string | null = null, target: string | null = null, align: string | null = null, leftMargin: any = null, rightMargin: any = null, indent: any = null, leading: any = null) {
 		this.font = font;
@@ -84,12 +86,13 @@ interface Format {
 	rightMargin: number;
 	indent: number;
 	leading: number;
+	bullet: boolean;
 }
 
 /** Flash's format for a new text field. */
 const DEFAULT_FORMAT: Format = {
 	font: "Times New Roman", size: 12, color: 0, bold: false, italic: false, underline: false, url: "", target: "",
-	align: "left", leftMargin: 0, rightMargin: 0, indent: 0, leading: 0,
+	align: "left", leftMargin: 0, rightMargin: 0, indent: 0, leading: 0, bullet: false,
 };
 
 /** `base` with the fields `tf` sets. */
@@ -108,11 +111,14 @@ function applyFormat(base: Format, tf: TextFormat): Format {
 	if (tf.rightMargin != null) f.rightMargin = Number(tf.rightMargin);
 	if (tf.indent != null) f.indent = Number(tf.indent);
 	if (tf.leading != null) f.leading = Number(tf.leading);
+	if (tf.bullet != null) f.bullet = Boolean(tf.bullet);
 	return f;
 }
 
 function toTextFormat(f: Format): TextFormat {
-	return new TextFormat(f.font, f.size, f.color, f.bold, f.italic, f.underline, f.url, f.target, f.align, f.leftMargin, f.rightMargin, f.indent, f.leading);
+	const tf = new TextFormat(f.font, f.size, f.color, f.bold, f.italic, f.underline, f.url, f.target, f.align, f.leftMargin, f.rightMargin, f.indent, f.leading);
+	tf.bullet = f.bullet;
+	return tf;
 }
 
 interface Run {
@@ -130,8 +136,8 @@ function attributes(text: string): Map<string, string> {
  * Flash's HTML: <b>, <i>, <u>, <font face size color>, <a href target>, <p align>, <br>, <textformat> and <li>, with
  * &lt; and the other entities. Line breaks, \r or \n, are kept. Other tags are dropped, as Flash drops them. Returns
  * the runs, and the format still open at the end, which Flash makes the default format: MainView.setOutputText checks
- * it to find an unclosed tag.
- * shortcut: <img> is dropped and <li> gets no bullet; upstream's text uses neither.
+ * it to find an unclosed tag. An <li> paragraph gets a bullet, as PerkMenu's perk requirements show.
+ * shortcut: <img> is dropped. Only ImageManager writes one, and only outside the REMOTE sandbox a served page is in; draw it if the game runs from a file.
  */
 export function parseHtml(html: string, base: Format): { runs: Run[]; end: Format } {
 	const runs: Run[] = [];
@@ -186,6 +192,7 @@ export function parseHtml(html: string, base: Format): { runs: Run[]; end: Forma
 				case "li":
 					if (!endsLine()) emit("\r");
 					if (a.has("align")) next.align = alignment(a.get("align")!);
+					if (tag === "li") next.bullet = true;
 					break;
 				case "textformat":
 					if (a.has("leading")) next.leading = Number(a.get("leading"));
@@ -268,7 +275,9 @@ function paragraphs(runs: Run[], fallback: Format): Run[][] {
 function domHtml(paras: Run[][]): string {
 	return paras.map((p) => {
 		const first = p[0].f;
-		const style = `text-align:${first.align};padding-left:${first.leftMargin}px;padding-right:${first.rightMargin}px;text-indent:${first.indent}px;line-height:${lineHeight(first)}px;min-height:${lineHeight(first)}px`;
+		// Flash doesn't document its bullet's indent; one em clears the marker, which takes the text's size and colour.
+		const bullet = first.bullet ? `;display:list-item;list-style:disc outside;margin-left:${first.size}px;font-size:${first.size}px;color:${hex(first.color)}` : "";
+		const style = `text-align:${first.align};padding-left:${first.leftMargin}px;padding-right:${first.rightMargin}px;text-indent:${first.indent}px;line-height:${lineHeight(first)}px;min-height:${lineHeight(first)}px${bullet}`;
 		const spans = p.map((r) => {
 			const css = `font-family:'${cssFont(r.f.font)}';font-size:${r.f.size}px;color:${hex(r.f.color)};font-weight:${r.f.bold ? "bold" : "normal"};font-style:${r.f.italic ? "italic" : "normal"};text-decoration:${r.f.underline ? "underline" : "none"}`;
 			const text = escapeHtml(r.text);
