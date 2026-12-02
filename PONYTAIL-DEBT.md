@@ -1,6 +1,6 @@
 # Shortcut debt ledger
 
-Every `shortcut:` comment in the code, as of 2026-12-02 (commit `0f2a226`, which the line links point at). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
+Every `shortcut:` comment in the code, as of 2026-12-02 (commit `0f2a226`, which the line links point at, except net.ts's at `e8a5e8b`, where Save to File and Load File were turned on). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
 
 To regenerate, search for line comments and doc-comment lines alike:
 
@@ -57,7 +57,7 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 
 ## src/as3/flash/net.ts
 
-- [net.ts:53](https://github.com/krasteriii/CoCX-TS/blob/0f2a226d08600c94141564e3d9d002509daa75dc/src/as3/flash/net.ts#L53), save() with no file name lets the browser pick one, and browse() ignores file-type filters. upgrade: none stated. `no-trigger`
+- [net.ts:61](https://github.com/krasteriii/CoCX-TS/blob/e8a5e8b6c8470d0b9658e04bb1dfe190339caceb/src/as3/flash/net.ts#L61), save() with no file name lets the browser pick one, so Save to File's saves download under the browser's name; browse() ignores file-type filters. ceiling: upstream passes no filters. upgrade: ask with showSaveFilePicker, where the browser has it, if players can't tell their saves apart.
 
 ## src/as3/flash/text.ts
 
@@ -74,4 +74,4 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 - [xml.ts:283](https://github.com/krasteriii/CoCX-TS/blob/0f2a226d08600c94141564e3d9d002509daa75dc/src/as3/xml.ts#L283), XML output is never indented (AS3 pretty-prints by default). upgrade: none stated. `no-trigger`
 - [xml.ts:303](https://github.com/krasteriii/CoCX-TS/blob/0f2a226d08600c94141564e3d9d002509daa75dc/src/as3/xml.ts#L303), `new XMLList(string)` doesn't parse its string. upgrade: none stated. `no-trigger`
 
-**33 markers, 18 with no trigger.**
+**33 markers, 17 with no trigger.**

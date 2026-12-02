@@ -17,9 +17,15 @@ function toByteArray(bytes: Uint8Array): ByteArray {
 	return out;
 }
 
+/** The file FileReference.load() last read, until a URLLoader asks for it by name. */
+let loadedFile: File | null = null;
+
 /**
  * flash.net.URLLoader: fetches `request.url` and dispatches COMPLETE with the file in `data`, as text or, with
- * dataFormat BINARY, as a ByteArray; or IO_ERROR if it can't. Saves loads a save file this way, and CoCLoader text.
+ * dataFormat BINARY, as a ByteArray; or IO_ERROR if it can't. CoCLoader reads text this way. Saves' "Load File" reads
+ * the file the player picked again, by its bare name, which Flash found next to the SWF. A page can't read the
+ * player's disk by name, so the first request for exactly the name of the file FileReference.load() last read gets
+ * that file.
  */
 export class URLLoader extends EventDispatcher {
 	data: any = undefined;
@@ -33,7 +39,9 @@ export class URLLoader extends EventDispatcher {
 	load(request: URLRequest): void {
 		const url = request.url ?? "";
 		const binary = this.dataFormat === URLLoaderDataFormat.BINARY;
-		fetch(url).then(async (response) => {
+		const picked = loadedFile?.name === url ? loadedFile : null;
+		if (picked) loadedFile = null;
+		(picked ? Promise.resolve(new Response(picked)) : fetch(url)).then(async (response) => {
 			if (!response.ok) throw new Error(String(response.status));
 			this.data = binary ? toByteArray(new Uint8Array(await response.arrayBuffer())) : await response.text();
 			this.dispatchEvent(new Event(Event.COMPLETE));
@@ -45,16 +53,17 @@ export class URLLoader extends EventDispatcher {
 
 /**
  * flash.net.FileReference. save() hands the player a file: GamedataExporter saves its export as gamedata.js this way,
- * and Saves a save file in the STANDALONE build. Flash opens a dialog where the player picks where to save; here the
- * file downloads, under the name the call gives. A ByteArray is saved as its bytes, whatever its position, and
- * anything else as UTF-8 text. browse() lets the player pick a file, dispatching SELECT, or CANCEL if they don't, and
- * load() then reads it into `data`, dispatching COMPLETE: Saves' "Load File" does this. Without a page, as in Node,
- * nothing is saved and browse() picks nothing.
- * shortcut: with no name, the browser picks one, where Flash's dialog asked the player. Only Saves' STANDALONE code
- * passes none. browse() ignores its file type filters; upstream passes none.
+ * and Saves' "Save to File" a save. Flash opens a dialog where the player picks where to save; here the file
+ * downloads, under the name the call gives. A ByteArray is saved as its bytes, whatever its position, and anything
+ * else as UTF-8 text. browse() lets the player pick a file, dispatching SELECT, or CANCEL if they don't, and load()
+ * then reads it into `data`, dispatching COMPLETE: Saves' "Load File" does this, then reads it again through a
+ * URLLoader. Without a page, as in Node, nothing is saved and browse() picks nothing.
+ * shortcut: with no name, the browser picks one, where Flash's dialog asked the player. Saves' "Save to File" passes
+ * none, so a save downloads under that name. Ask with showSaveFilePicker, where the browser has it, if players can't
+ * tell their saves apart. browse() ignores its file type filters; upstream passes none.
  */
 export class FileReference extends EventDispatcher {
-	#file: Blob & { name?: string } | null = null;
+	#file: File | null = null;
 	data: ByteArray | null = null;
 
 	/** The picked file's name, or null before browse() picks one. */
@@ -84,6 +93,7 @@ export class FileReference extends EventDispatcher {
 		if (!file) throw new IllegalOperationError("Error #2037: Functions called in incorrect sequence, or earlier call was unsuccessful.");
 		file.arrayBuffer().then((buffer) => {
 			this.data = toByteArray(new Uint8Array(buffer));
+			loadedFile = file;
 			this.dispatchEvent(new Event(Event.COMPLETE));
 		}, () => {
 			this.dispatchEvent(new IOErrorEvent(IOErrorEvent.IO_ERROR, false, false, "Error #2038: File I/O Error.", 2038));
