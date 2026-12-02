@@ -44,7 +44,9 @@ export function registerClass(cls: Function, name: string): void {
  * flash.utils.getQualifiedClassName: the AS3 name of a value's class, or of a
  * class. Saves store some NPCs by it, and getDefinitionByName finds them again.
  * shortcut: an unregistered class or function gives its JavaScript name, where AS3 gives a file-private
- * class a compiler-numbered name and a plain function "Function". Upstream asks only for package classes.
+ * class a compiler-numbered name and a plain function "Function". Upstream asks only for package classes, but for
+ * MainViewManager's debug dump, where a Flash display object reads as "Sprite" for "flash.display::Sprite".
+ * Register the Flash classes if game code compares their names.
  */
 export function getQualifiedClassName(value: unknown): string {
 	if (value === null) return "null";
@@ -74,8 +76,10 @@ export function getDefinitionByName(name: string): any {
  * gives the declared one.
  * shortcut: stripped types can't tell const from var or public from private, so a class's fields all read as
  * `constant`, an instance's as `variable`, and private members are listed too. Exact for what upstream
- * describes: kFLAGS and CockTypesEnum have only public static consts, and the instances feed debug tools.
- * `factory`, `extendsClass` and `metadata` children are left out: upstream doesn't read them.
+ * describes: kFLAGS, CockTypesEnum and Keyboard have only public static consts. The rest is for debugging:
+ * EngineCore names functions for its call log, also reading `metadata` and declared types, and Utils.keys lists
+ * members for the gamedata exporter and debug menu. `factory`, `extendsClass` and `metadata` children are left
+ * out. Make them exact if game code outside debugging reads them.
  */
 export function describeType(value: unknown): XML {
 	const isClass = typeof value === "function";
@@ -193,7 +197,8 @@ export class ArgumentError extends Error {
  * mx.formatters.NumberFormatter with Flex's en_US defaults, for Utils.formatNumber:
  * every digit kept, unrounded, with "," between thousands. As in Flex, a value
  * between -1 and 1 has no leading zero (0.5 gives ".5"), and NaN gives "".
- * shortcut: Flex also parses a string such as "1,234"; upstream formats only Numbers.
+ * shortcut: Flex also parses a string such as "1,234"; upstream formats only Numbers, which Utils.formatNumber's
+ * parameter type makes them. Parse strings if game code passes one.
  */
 export class NumberFormatter {
 	format(value: number): string {
@@ -512,6 +517,7 @@ const sharedObjects = new Map<string, SharedObject>();
  * with ByteArray's writeObject, so what it keeps comes back: an array's named properties, as Saves stores each item
  * slot, NaN, undefined, array holes and enum values.
  * shortcut: without localStorage, as in Node, nothing is stored, so a shared object lasts until the process exits.
+ * Only tests run there; write a file if a Node run's saves must outlast it.
  */
 export class SharedObject {
 	readonly data: any;
@@ -652,6 +658,7 @@ const logTargets: TraceTarget[] = [];
  * it reaches. A target's level is read per message, so setting it later works too.
  * shortcut: no target filters, no logger cache, and a message's `{0}` isn't filled from extra arguments.
  * Upstream adds one target, whose default filter takes every category. It never compares loggers and passes only a message.
+ * Add them if game code filters a target, compares loggers or passes arguments.
  */
 export const Log = {
 	addTarget(target: TraceTarget): void {
