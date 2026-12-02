@@ -1222,12 +1222,16 @@ test("flash.net.FileReference becomes the hand-written class, and saves a ByteAr
 	const links: { href: string; download: string; clicked: boolean }[] = [];
 	const document = { createElement: () => (links.push({ href: "", download: "", clicked: false, click() { this.clicked = true; } } as any), links.at(-1)) };
 	Object.defineProperty(globalThis, "document", { value: document, configurable: true });
-	t.after(() => delete (globalThis as any).document);
+	// A browser without showSaveFilePicker asks for the name; the player takes the one offered, or types "Jay".
+	const offered: string[] = [];
+	(globalThis as any).prompt = (_message: string, name: string) => (offered.push(name), name || "Jay");
+	t.after(() => { delete (globalThis as any).document; delete (globalThis as any).prompt; });
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { resolveObjectURL } = await import("node:buffer");
 	const saved = async (i: number) => new Uint8Array(await resolveObjectURL(links[i].href)!.arrayBuffer());
 
 	Exporter.exportGameData(`{"name":"Ålice"}`);
+	assert.equal(offered[0], "gamedata.js");
 	assert.equal(links[0].download, "gamedata.js");
 	assert.equal(links[0].clicked, true);
 	assert.equal(new TextDecoder().decode(await saved(0)), `let ExportedGamedata={"name":"Ålice"}`);
@@ -1240,7 +1244,8 @@ test("flash.net.FileReference becomes the hand-written class, and saves a ByteAr
 	const end = bytes.position;
 	new FileReference().save(bytes, null);
 	assert.equal(bytes.position, end);
-	assert.equal(links[1].download, "", "with no name, the browser picks one");
+	assert.equal(offered[1], "", "no name to offer, as Flash's dialog had none");
+	assert.equal(links[1].download, "Jay");
 	const copy = new ByteArray();
 	for (const b of await saved(1)) copy.writeByte(b);
 	copy.position = 0;
