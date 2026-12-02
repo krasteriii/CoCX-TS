@@ -292,7 +292,8 @@ interface Listener {
  * flash.events.EventDispatcher. Listeners run in priority order, highest first, then in the order they were added.
  * Adding the same listener twice for a type and phase does nothing, as in Flash. A listener added while an object's
  * listeners are running waits for the next event; one removed then still runs this time.
- * shortcut: useWeakReference is ignored, so a listener keeps its object alive; only memory use would notice.
+ * shortcut: useWeakReference is ignored, so a listener keeps its object alive; only memory use would notice, and
+ * upstream never passes it. Honour it if game code does.
  */
 export class EventDispatcher {
 	readonly #listeners = new Map<string, Listener[]>();

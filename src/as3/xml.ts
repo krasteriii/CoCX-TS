@@ -280,7 +280,7 @@ export class XML {
 		return this.toXMLString();
 	}
 
-	/** shortcut: no indenting, where AS3's XML.prettyPrinting indents by default; upstream prints markup only in error messages. */
+	/** shortcut: no indenting, where AS3's XML.prettyPrinting indents by default; upstream prints markup only in error messages. Indent if game code shows or saves XML text. */
 	toXMLString(): string {
 		switch (this.kind) {
 			case "text":
@@ -301,7 +301,7 @@ export class XML {
 /**
  * An ordered list of XML nodes, which E4X expressions return.
  * shortcut: converted code gets lists only from XML's methods. AS3's `new XMLList(string)` would parse
- * the string, but upstream never calls it.
+ * the string, but upstream never calls it. Parse it if converted code does.
  */
 export class XMLList implements Iterable<XML> {
 	private readonly items: readonly XML[];

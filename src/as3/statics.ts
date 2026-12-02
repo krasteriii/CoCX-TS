@@ -51,7 +51,8 @@ export function initOnFirstUse(cls: object): void {
 		if (started) return;
 		started = true;
 		// shortcut: a field read while the initializers are still running is undefined, where AS3 gives its
-		// type's default (0, false or null). Only an initializer reading a later sibling would notice.
+		// type's default (0, false or null). Only an initializer reading a later sibling would notice, and none of
+		// upstream's does. Give each field its default first if one does.
 		for (const name of fields) Object.defineProperty(cls, name, { value: undefined, writable: true, configurable: true, enumerable: true });
 		fields.forEach((name, i) => {
 			target[name] = inits[i]();

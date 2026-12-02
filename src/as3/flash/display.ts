@@ -174,7 +174,8 @@ export class DisplayObject extends EventDispatcher {
 
 	/**
 	 * The width of the object's bounds in its parent's coordinates. Setting it scales the object to that width.
-	 * shortcut: the setter ignores rotation; upstream sets width only on unrotated objects.
+	 * shortcut: the setter ignores rotation; upstream sets width only on unrotated objects, since bit101's Knob, Meter and
+	 * WheelMenu, which rotate theirs, aren't reached. Account for rotation if game code sizes a rotated object.
 	 */
 	get width(): number {
 		return transformRect(this[LOCAL_BOUNDS](), this.#matrix(false)).width;
@@ -221,7 +222,7 @@ export class DisplayObject extends EventDispatcher {
 	/**
 	 * Only the part of this object inside the mask shows, and the mask itself doesn't.
 	 * shortcut: the visible part is the mask's bounds rather than its shape; upstream's masks are rectangles and
-	 * the circles of StatOrbBar's orbs, whose bounds clip the same bar.
+	 * the circles of StatOrbBar's orbs, whose bounds clip the same bar. Clip to the shape if a mask is anything else.
 	 */
 	get mask(): DisplayObject | null { return this.#s.mask; }
 	set mask(value: DisplayObject | null) {
@@ -1127,7 +1128,7 @@ export class BitmapData {
 	/**
 	 * Copies `sourceRect` of `sourceBitmapData` to `destPoint`. With mergeAlpha the source is blended over what's
 	 * there; without, its pixels replace them.
-	 * shortcut: alphaBitmapData isn't supported; upstream passes none.
+	 * shortcut: alphaBitmapData isn't supported; upstream passes none. Support it if game code passes one.
 	 */
 	copyPixels(sourceBitmapData: BitmapData, sourceRect: Rectangle, destPoint: Point, alphaBitmapData: BitmapData | null = null, alphaPoint: Point | null = null, mergeAlpha = false): void {
 		if (alphaBitmapData) throw new ArgumentError("copyPixels with an alphaBitmapData is not supported");
@@ -1159,7 +1160,8 @@ export class BitmapData {
 	 * Draws `source` over this bitmap, through `matrix`: a BitmapData, or a display object as if it were alone at the
 	 * origin, with its Bitmaps and the rectangles its Graphics fill.
 	 * shortcut: pixels are sampled nearest-neighbour, so `smoothing` is ignored, and so are colorTransform and
-	 * blendMode; Graphics shapes other than filled rectangles, and text, aren't drawn. Upstream draws only BitmapData.
+	 * blendMode; Graphics shapes other than filled rectangles, and text, aren't drawn. Upstream draws only BitmapData,
+	 * in CompositeLayer, with none of those. Draw the rest if game code draws a display object or passes them.
 	 */
 	draw(source: any, matrix: Matrix | null = null, colorTransform: unknown = null, blendMode: string | null = null, clipRect: Rectangle | null = null, smoothing = false): void {
 		const clip = clipRect ? clipRect.intersection(this.rect) : this.rect;

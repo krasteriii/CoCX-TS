@@ -1243,7 +1243,7 @@ class Emitter {
 			return;
 		}
 		if (JS_GLOBALS.has(name)) return;
-		// shortcut: any function passes `is Class`, where AS3 rejects plain functions. Upstream's one use checks what getDefinitionByName returned.
+		// shortcut: any function passes `is Class`, where AS3 rejects plain functions. The game's checks see only classes, from getDefinitionByName and BitmapDataSprite.bitmapClass; tell them apart if a plain function can reach one.
 		if (name === "Class") {
 			this.edits.replace(e.start, e.end, "Function");
 			return;
@@ -1443,7 +1443,7 @@ class Emitter {
 		const value = this.typeOf(e, ctx);
 		let wrap: string | null = null;
 		if (needsIntCoercion(slot, value)) wrap = this.useHelper(slot as string);
-		// shortcut: String(x) turns a null XML into "null", where AS3 stores null; upstream stores only attributes and text, which are never null.
+		// shortcut: String(x) turns a null XML into "null", where AS3 stores null; upstream stores only attributes and text, which are never null. Keep null if it stores an element that may be missing.
 		else if ((slot === "String" || slot === "Number" || slot === "Boolean") && this.mayBeXml(e, ctx)) wrap = slot;
 		// A one-item XMLList stored as XML is its item; AS3 throws for any other length, as XML.from does.
 		else if (slot === "XML" && value === "XMLList") wrap = `${this.useHelper("XML")}.from`;
@@ -1589,7 +1589,7 @@ class Emitter {
 				const l = this.typeOf(e.left, ctx);
 				const r = this.typeOf(e.right, ctx);
 				if (op === "+" && (l === "String" || r === "String")) return "String";
-				// shortcut: int + int is treated as int, ignoring results past 2^31, which game values never reach.
+				// shortcut: int + int is treated as int, ignoring results past 2^31, which game values never reach. Revisit with the uint case above if a save editor allows them.
 				if (["+", "-", "*", "%"].includes(op) && isIntTy(l) && isIntTy(r)) return "int";
 				if (["+", "-", "*", "/", "%"].includes(op)) return "Number";
 				return l === r ? l : null;
