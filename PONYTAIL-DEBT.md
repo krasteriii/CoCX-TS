@@ -1,6 +1,6 @@
 # Shortcut debt ledger
 
-Every `shortcut:` comment in the code, as of 2026-12-02 (commit `5518a41`, which the line links point at). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
+Every `shortcut:` comment in the code, as of 2026-12-02 (commit `5518a41`, which the line links point at, except net.ts's at `4062db5`, where Save to File started asking where to save). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
 
 To regenerate, search for line comments and doc-comment lines alike:
 
@@ -57,7 +57,7 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 
 ## src/as3/flash/net.ts
 
-- [net.ts:61](https://github.com/krasteriii/CoCX-TS/blob/5518a4195e9d6a5f0a0f869aebf65cce76a896bd/src/as3/flash/net.ts#L61), save() with no file name lets the browser pick one, so Save to File's saves download under the browser's name; browse() ignores file-type filters. ceiling: upstream passes no filters. upgrade: ask with showSaveFilePicker, where the browser has it, if players can't tell their saves apart.
+- [net.ts:62](https://github.com/krasteriii/CoCX-TS/blob/4062db5765ce50412536817e5f7f4675dcee6510/src/as3/flash/net.ts#L62), in browsers without showSaveFilePicker (Firefox, Safari), save() downloads, and Save to File's saves, which pass no name, get the browser's name; save() dispatches no events and browse() ignores file-type filters. ceiling: upstream listens for no save events and passes no filters. upgrade: ask for a name with prompt() if those browsers' players can't tell their saves apart.
 
 ## src/as3/flash/text.ts
 
