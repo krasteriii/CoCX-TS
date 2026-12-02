@@ -32,7 +32,7 @@ export function initFields(instance: object, root: Function): true {
 	for (let proto = Object.getPrototypeOf(instance); proto && proto !== root.prototype; proto = Object.getPrototypeOf(proto)) {
 		// A constructor that runs another of its own class's while computing super()'s arguments has pushed its entry
 		// first, so the inner construction takes the last one.
-		// shortcut: a constructor that throws before super() leaves its entry for the next construction of its class; upstream's don't throw there.
+		// shortcut: a constructor that throws before super() leaves its entry for the next construction of its class; upstream's don't throw there. Drop the entry on a throw if one can.
 		const early = pending.get(proto.constructor)?.pop();
 		if (typeof early === "object") Object.assign(instance, early);
 		else {
