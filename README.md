@@ -33,7 +33,7 @@ npm run convert -- convert <upstream> --all                # every file, unused 
 npm run convert -- convert <upstream> classes/Scenes/Places/Bazaar.as   # one file, with its diagnostics
 ```
 
-Tests that need upstream run only when `COCX_UPSTREAM` points at a checkout; CI fetches the pinned commit itself. In PowerShell:
+Tests that need upstream run only when `COCX_UPSTREAM` points at a checkout; CI fetches the pinned commit itself. Among them, `converter/test/game.test.ts` converts the game once and runs its core systems in Node: primary stats and their buffs, perks, status effects, stats saved and loaded through AMF3, cocks and `CockTypesEnum`, and `Utils`. Their expected values come from upstream's AS3, so a converter change that alters what the game computes fails there even when every file still converts. In PowerShell:
 
 ```
 $env:COCX_UPSTREAM = "C:\path\to\CoCX"; npm test
