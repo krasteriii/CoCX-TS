@@ -285,6 +285,8 @@ test("definitions under CONFIG:: always exist, and the statements that use them 
 	public class Odd {
 		CONFIG::debug { public var checks:int = 3; }
 		CONFIG::AIR public static var dir:String = "saves";
+		CONFIG::AIR public function save():void {}
+		CONFIG::STANDALONE public function save():void {}
 	}
 }`]];
 	const corpus = new Corpus(sources);
@@ -298,10 +300,30 @@ test("definitions under CONFIG:: always exist, and the statements that use them 
 	assert.doesNotThrow(() => stripTypeScriptTypes(store.code));
 	// AIR's File is one of the Flash classes the converter knows, from converter/platform/.
 	assert.deepEqual(store.diagnostics.map((d) => d.message), []);
-	// AS3 would never run these initializers with the flag off; kept unconditionally, they would.
+	// AS3 would never run these initializers with the flag off; kept unconditionally, they would. Nor would it
+	// compile two definitions of one name, which here would both be kept.
 	assert.deepEqual(odd.diagnostics.map((d) => [d.line, d.message]), [
 		[3, "Code that runs only under CONFIG::debug is not converted yet"],
 		[4, "Code that runs only under CONFIG::AIR is not converted yet"],
+		[6, '"save" defined under both CONFIG::AIR and CONFIG::STANDALONE is not converted yet'],
+	]);
+});
+
+test("a Vector that may be fixed-length is reported, since an array can't be", () => {
+	const corpus = new Corpus([["classes/Grid.as", `package classes {
+	public class Grid {
+		public function make(n:int, locked:Boolean):void {
+			var a:Vector.<int> = new Vector.<int>(n, false);
+			var b:Vector.<int> = new Vector.<int>(n, true);
+			var c:Vector.<int> = new Vector.<int>(n, locked);
+		}
+	}
+}`]]);
+	const grid = convertFile(corpus, corpus.files.get("classes/Grid.as")!);
+	assert.ok(grid.code.includes("var a:int[] = new Array(n).fill(0);"), grid.code);
+	assert.deepEqual(grid.diagnostics.map((d) => [d.line, d.message]), [
+		[5, "A fixed-length Vector is not converted yet"],
+		[6, "A fixed-length Vector is not converted yet"],
 	]);
 });
 

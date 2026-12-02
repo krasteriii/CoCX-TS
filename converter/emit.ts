@@ -233,6 +233,8 @@ class Emitter {
 	private readonly src: string;
 	private readonly edits = new Edits();
 	private readonly diagnostics: Diagnostic[] = [];
+	/** The class being converted's members defined under a CONFIG flag, with the flag; see configured. */
+	private readonly configNames = new Map<string, string>();
 	/** Module path under src/ → local name → the name the module exports it as, and whether it's a value or type-only import. */
 	private readonly imports = new Map<string, Map<string, { exported: string; mode: "value" | "type" }>>();
 	private readonly outPath: string;
@@ -445,12 +447,20 @@ class Emitter {
 	 * AS3 compiles a definition under `CONFIG::flag` only when the flag is
 	 * set. Here it always exists, as the corpus already assumes, and the
 	 * statement-level `if (CONFIG.flag)` blocks that use it decide whether it
-	 * runs. That holds only while declaring it runs nothing.
+	 * runs. That holds only while declaring it runs nothing, and while no name
+	 * is defined under two flags, which would keep both definitions.
 	 */
 	private configured(d: A.Definition, flag: string): void {
-		// shortcut: two definitions of one name under different flags would both be kept; upstream has none.
 		if (d.kind === "StaticInit" || (d.kind === "Field" && d.decl.decls.some((v) => v.init))) {
 			this.diag(d.start, `Code that runs only under CONFIG::${flag} is not converted yet`);
+		}
+		const isStatic = (d.kind === "Method" || d.kind === "Field") && d.modifiers.some((m) => m.name === "static");
+		const names = d.kind === "Method" ? [[d.fn.name?.name ?? "", d.fn.accessor ?? ""]] : d.kind === "Field" ? d.decl.decls.map((v) => [v.name.name, ""]) : [];
+		for (const [name, accessor] of names) {
+			const key = `${isStatic ? "static " : ""}${accessor} ${name}`;
+			const other = this.configNames.get(key);
+			if (other !== undefined && other !== flag) this.diag(d.start, `"${name}" defined under both CONFIG::${other} and CONFIG::${flag} is not converted yet`);
+			this.configNames.set(key, flag);
 		}
 	}
 
@@ -476,6 +486,7 @@ class Emitter {
 	private classDecl(c: A.ClassDecl, inPackage: boolean): void {
 		const info = (inPackage ? this.corpus.defs.get(this.file.pkg ? `${this.file.pkg}.${c.name.name}` : c.name.name) : this.file.privateDefs.get(c.name.name)) as ClassInfo;
 		this.attributes(c);
+		this.configNames.clear();
 		const headStart = c.modifiers[0]?.start ?? c.keyword.start;
 		this.edits.replace(headStart, c.keyword.end, `${inPackage ? "export " : ""}${c.interface ? "interface" : "class"}`);
 		// First in the body, so the name exists before the class's static initializers run; see registerClass.
@@ -1404,7 +1415,9 @@ class Emitter {
 			for (const a of args) this.expr(a, ctx);
 			const length = this.edits.take(this.src, args[0].start, args[0].end);
 			const dv = this.defaultValue(e.callee.args[0] ?? null) ?? "undefined";
-			// shortcut: a second `fixed` argument is dropped, since arrays can't be fixed-length; only code expecting a RangeError would notice.
+			// An array can't be fixed-length, so a Vector that may be, whose code could count on a RangeError, is reported.
+			const fixed = args[1];
+			if (fixed && !(fixed.kind === "Literal" && fixed.raw === "false")) this.diag(fixed.start, "A fixed-length Vector is not converted yet");
 			this.edits.replace(e.start, e.end, `new Array(${length}).fill(${dv === "NaN" ? "0" : dv})`);
 			return;
 		}
