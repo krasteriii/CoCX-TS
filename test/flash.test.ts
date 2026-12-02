@@ -1,6 +1,7 @@
 // The hand-written Flash classes in src/as3/flash/ and src/as3/mx/, headless. What they draw in a page is checked by hand.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { ArgumentError, bindMethods, ByteArray, URLRequest } from "../src/as3/builtins.ts";
 import { embed, loadEmbeddedFiles } from "../src/as3/embed.ts";
 import { Bitmap, BitmapData, CSS_FILTER, DisplayObjectContainer, MovieClip, POINTER, Shape, Sprite, Stage } from "../src/as3/flash/display.ts";
@@ -8,7 +9,7 @@ import { Event, EventDispatcher, EventPhase, IOErrorEvent, MouseEvent, TimerEven
 import { File, FileMode, FileStream } from "../src/as3/flash/filesystem.ts";
 import { DropShadowFilter } from "../src/as3/flash/filters.ts";
 import { Matrix, Point, Rectangle } from "../src/as3/flash/geom.ts";
-import { URLLoader } from "../src/as3/flash/net.ts";
+import { FileReference, URLLoader, URLLoaderDataFormat } from "../src/as3/flash/net.ts";
 import { Font, TextField, TextFieldAutoSize, TextFormat } from "../src/as3/flash/text.ts";
 import { Timer } from "../src/as3/flash/utils.ts";
 import { Tween } from "../src/as3/mx/effects.ts";
@@ -427,6 +428,45 @@ test("URLLoader reports a file it can't fetch as IO_ERROR", async () => {
 		loader.load(new URLRequest("no-such-scheme:file.txt"));
 	});
 	assert.equal(error.errorID, 2032);
+});
+
+test("Saves' Load File: a URLLoader asking for the picked file's name, once FileReference has loaded it, gets that file", async () => {
+	// What the player picks in the browser's file dialog: a save the Flash game wrote.
+	const input = Object.assign(new EventTarget(), {
+		files: [new globalThis.File([readFileSync(new URL("saves/Jay.coc", import.meta.url))], "Jay.coc")],
+		click() { input.dispatchEvent(new globalThis.Event("change")); },
+	});
+	(globalThis as any).document = { createElement: () => input };
+	try {
+		// Saves.onLoadFromFileClick, onFileSelected and onFileLoaded, in the STANDALONE build.
+		const file = new FileReference();
+		await new Promise((resolve) => {
+			file.addEventListener(Event.SELECT, resolve);
+			file.browse();
+		});
+		await new Promise((resolve) => {
+			file.addEventListener(Event.COMPLETE, resolve);
+			file.load();
+		});
+		const loader = new URLLoader();
+		loader.dataFormat = URLLoaderDataFormat.BINARY;
+		await new Promise((resolve, reject) => {
+			loader.addEventListener(Event.COMPLETE, resolve);
+			loader.addEventListener(IOErrorEvent.IO_ERROR, reject);
+			loader.load(new URLRequest(file.name));
+		});
+		assert.equal(loader.data.readObject().data.short, "Jay");
+
+		const again = new URLLoader();
+		const error = await new Promise<IOErrorEvent>((resolve) => {
+			again.addEventListener(IOErrorEvent.IO_ERROR, resolve);
+			again.load(new URLRequest("Jay.coc"));
+		});
+		assert.equal(error.errorID, 2032, "only the first request gets the picked file; the next goes to the server");
+	}
+	finally {
+		delete (globalThis as any).document;
+	}
 });
 
 test("[Embed] assets are Flex's asset classes: a Font for a font, a Bitmap for an image, a ByteArray for a file", async () => {
