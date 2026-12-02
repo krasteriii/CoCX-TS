@@ -492,7 +492,7 @@ export class DisplayObjectContainer extends InteractiveObject {
 
 // ---- Vector drawing ----
 
-type Fill = { color: number; alpha: number } | { bitmap: BitmapData; matrix: Matrix | null };
+type Fill = { color: number; alpha: number } | { bitmap: BitmapData; matrix: Matrix | null; smooth: boolean };
 interface LineStyle {
 	thickness: number;
 	color: number;
@@ -566,10 +566,15 @@ export class Graphics {
 		this.#fill = { color: color >>> 0, alpha };
 	}
 
-	/** shortcut: the bitmap always tiles and is never smoothed; upstream's fills cover the bitmap once, unscaled. */
+	/**
+	 * A bitmap scaled by the matrix is smoothed only with `smooth`, as BitmapDataSprite's stretched images ask by
+	 * default, and is otherwise drawn with hard pixel edges.
+	 * shortcut: the bitmap always tiles, where with `repeat` false Flash stretches its edge pixels; upstream's
+	 * non-repeating fills draw only inside the bitmap. Clamp the edges if one draws past them.
+	 */
 	beginBitmapFill(bitmap: BitmapData, matrix: Matrix | null = null, repeat = true, smooth = false): void {
 		this.#flush();
-		this.#fill = { bitmap, matrix: matrix?.clone() ?? null };
+		this.#fill = { bitmap, matrix: matrix?.clone() ?? null, smooth: Boolean(smooth) };
 	}
 
 	endFill(): void {
@@ -663,7 +668,7 @@ export class Graphics {
 				const bd = p.fill.bitmap;
 				const m = p.fill.matrix;
 				const transform = m ? ` patternTransform="matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.tx} ${m.ty})"` : "";
-				defs.push(`<pattern id="${id}f${i}" patternUnits="userSpaceOnUse" width="${bd.width}" height="${bd.height}"${transform}><image href="${bd.toDataURL()}" width="${bd.width}" height="${bd.height}" style="image-rendering:pixelated"/></pattern>`);
+				defs.push(`<pattern id="${id}f${i}" patternUnits="userSpaceOnUse" width="${bd.width}" height="${bd.height}"${transform}><image href="${bd.toDataURL()}" width="${bd.width}" height="${bd.height}" style="image-rendering:${p.fill.smooth ? "auto" : "pixelated"}"/></pattern>`);
 				fill = `fill="url(#${id}f${i})"`;
 			}
 			const stroke = p.line ? ` stroke="${cssColor(p.line.color)}" stroke-opacity="${p.line.alpha}" stroke-width="${Math.max(p.line.thickness, 1)}"` : "";
