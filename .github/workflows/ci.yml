@@ -13,8 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # The AS3 sources the converter is tested against, at a pinned upstream commit (v0.9a.1022): only classes/, and
-      # the font repairCmap's test repairs.
+      # The AS3 sources the converter is tested against, at a pinned upstream commit (v0.9a.1022): only classes/, the
+      # font repairCmap's test repairs, and the text files the game embeds, which game.test.ts boots it with.
       - uses: actions/checkout@v7
         with:
           repository: Ormael13/CoCX
@@ -25,6 +25,12 @@ jobs:
           sparse-checkout: |
             /classes/
             /res/ui/Shrewsbury-Titling_Bold.ttf
+            /content/coc.xml
+            /content/coc/NPC/teladreshops.xml
+            /img/images.xml
+            /res/icons.xml
+            /res/model.xml
+            /res/model2.xml
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v7
         with:

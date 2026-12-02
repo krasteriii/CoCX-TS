@@ -1,17 +1,18 @@
-// Checks of the converted game's own systems, run in Node: what its stats, perks, status effects, saves and helpers
-// compute, against what upstream's AS3 computes. A converter change that alters game behaviour fails here even when
-// every file still converts.
+// Checks of the converted game's own systems, run in Node: what its stats, perks, status effects, saves, helpers,
+// inventory and combat compute, against what upstream's AS3 computes. A converter change that alters game behaviour
+// fails here even when every file still converts.
 //
 // Needs an upstream CoCX checkout: set COCX_UPSTREAM to its folder (CI fetches the commit pinned in
 // .github/workflows/ci.yml). Skipped otherwise.
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ENTRY_POINT, loadUpstream } from "../corpus.ts";
-import { convertFile, LOAD_ORDER_MODULE, loadOrderModule } from "../emit.ts";
+import { convertFile, EMBEDDED_FILES_MODULE, embeddedFilesModule, LOAD_ORDER_MODULE, loadOrderModule } from "../emit.ts";
 
 const upstream = process.env.COCX_UPSTREAM;
 const skip = !upstream && "set COCX_UPSTREAM to an upstream CoCX checkout";
@@ -19,6 +20,7 @@ let dir = "";
 let game: any;
 // The game's own copy of the AS3 helpers, whose interface marks and class aliases the converted classes use.
 let as3: typeof import("../../src/as3/builtins.ts");
+let flash: typeof import("../../src/as3/flash/display.ts");
 
 before(async () => {
 	if (!upstream) return;
@@ -32,6 +34,15 @@ before(async () => {
 		writeFileSync(join(dir, out.path), out.code);
 	}
 	writeFileSync(join(dir, LOAD_ORDER_MODULE), loadOrderModule(corpus, reachable));
+	writeFileSync(join(dir, EMBEDDED_FILES_MODULE), embeddedFilesModule(corpus, reachable));
+	// As game.html does, the embedded files are read before the classes load: upstream's text files, which CI fetches too,
+	// and for each image, which only a browser decodes, a blank one, enough for CoCButton's borders. Fonts, which only
+	// the browser uses, are left out.
+	flash = await import(pathToFileURL(join(dir, "as3/flash/display.ts")).href);
+	const { loadEmbeddedFiles } = await import(pathToFileURL(join(dir, "as3/embed.ts")).href);
+	const { EMBEDDED_FILES } = await import(pathToFileURL(join(dir, EMBEDDED_FILES_MODULE)).href);
+	await loadEmbeddedFiles(async (path: string) => /\.(png|jpe?g|gif)$/i.test(path) ? new flash.BitmapData(32, 32, true, 0) : new Uint8Array(readFileSync(join(upstream, path))),
+		EMBEDDED_FILES.filter(([path]: [string]) => !/\.(ttf|otf)$/i.test(path)));
 	// Upstream's PerkLib has two perks with the id "Hypersensitivity VI", which it reports while loading, as Flash does.
 	game = await import(pathToFileURL(join(dir, LOAD_ORDER_MODULE)).href);
 	as3 = await import(pathToFileURL(join(dir, "as3/builtins.ts")).href);
@@ -40,6 +51,14 @@ before(async () => {
 after(() => {
 	if (dir) rmSync(dir, { recursive: true, force: true });
 });
+
+/** test/saves/Jay.coc, a level-102 character the Flash game saved, as Saves reads it. */
+function readJay(): any {
+	const bytes = new as3.ByteArray();
+	for (const b of readFileSync(new URL("../../test/saves/Jay.coc", import.meta.url))) bytes.writeByte(b);
+	bytes.position = 0;
+	return bytes.readObject();
+}
 
 test("the converted game loads through all.ts in Node", { skip }, () => {
 	assert.equal(game.Races.HUMAN.name, "Human", "Races builds each race while loading");
@@ -166,12 +185,9 @@ test("stats and their buffs survive a save file, written and read as Saves does"
 
 test("Buff.loadFromObject reads the buffs a Flash save holds as [value, tag, options], and rejects anything else", { skip }, () => {
 	const { BuffableStat, Jsonable } = game;
-	const { ByteArray, isType } = as3;
-	// test/saves/Jay.coc, a level-102 character the Flash game saved, loaded into a new character as loadGameObject does.
-	const bytes = new ByteArray();
-	for (const b of readFileSync(new URL("../../test/saves/Jay.coc", import.meta.url))) bytes.writeByte(b);
-	bytes.position = 0;
-	const { stats } = bytes.readObject().data;
+	const { isType } = as3;
+	// Jay's stats, loaded into a new character as loadGameObject does.
+	const { stats } = readJay().data;
 	const jay = new game.Player();
 	jay.statStore.forEachStat((stat: any) => {
 		if (isType(stat, BuffableStat)) stat.removeAllBuffs();
@@ -259,4 +275,122 @@ test("Utils computes what upstream's AS3 computes, int division and bit 31 inclu
 	assert.equal(Utils.substitute("{power/100;1f} fire damage", power), "0.1 fire damage");
 	assert.equal(Utils.substitute("{x/3;2F}", { x: 1 }), "0.33");
 	assert.equal(Utils.substitute("{name;C} hits", { name: "imp" }), "Imp hits");
+});
+
+describe("the running game", { skip }, () => {
+	let coc: any;
+	const buttons = (): string[] => coc.mainView.bottomButtons.filter((b: any) => b.visible).map((b: any) => b.labelText);
+	const click = (label: string) => {
+		const button = coc.mainView.bottomButtons.find((b: any) => b.visible && b.labelText === label);
+		assert.ok(button, `no ${label} button among ${buttons()}`);
+		button.click();
+	};
+	const text = (): string => String(coc.mainView.mainText.text);
+
+	before(async () => {
+		if (!upstream) return;
+		new flash.Stage(1420, 800).createRoot(game.CoC);
+		coc = game.CoC.instance;
+		// CoC's frame script, which Flash runs on the first frame, shows the main menu.
+		while (!coc.mainView?.bottomButtons.some((b: any) => b.visible)) await sleep(10);
+	}, { timeout: 10_000 });
+
+	test("loading Jay's save restores each of her 50 inventory slots and her equipment as the Flash game saved them", () => {
+		const save = readJay();
+		coc.saves.loadGameObject(save);
+		const jay = coc.player;
+		// Saves writes slot i as itemSlot<i + 1> {id, quantity, unlocked}, and each piece of equipment as its id.
+		assert.deepEqual(jay.itemSlots.map((s: any) => [s.itype.id, s.quantity, s.unlocked]),
+			Array.from({ length: 50 }, (_, i) => save.data[`itemSlot${i + 1}`]).map((s) => [s.id, s.quantity, s.unlocked]));
+		const shard = jay.itemSlot(1).itype;
+		assert.equal(jay.itemCount(shard), jay.itemSlots.filter((s: any) => s.itype === shard).reduce((n: number, s: any) => n + s.quantity, 0));
+		const equipment: Record<string, string> = {
+			armor: "armorId", weapon: "weaponId", weaponOff: "weaponOffId", weaponRange: "weaponRangeId", weaponFlyingSwords: "weaponFlyingSwordsId",
+			headJewelry: "headJewelryId", necklace: "necklaceId", jewelry1: "jewelryId", jewelry2: "jewelryId2", jewelry3: "jewelryId3",
+			jewelry4: "jewelryId4", miscJewelry1: "miscJewelryId", miscJewelry2: "miscJewelryId2", shield: "shieldId",
+			upperGarment: "upperGarmentId", lowerGarment: "lowerGarmentId", vehicles: "vehiclesId",
+		};
+		assert.deepEqual(Object.keys(equipment).map((slot) => jay[slot].id), Object.values(equipment).map((field) => save.data[field]));
+		assert.deepEqual([jay.weaponRange.id, jay.jewelry4.id, jay.upperGarment.id], ["WardBow", "SpirRng", "EW.Cors"]);
+	});
+
+	test("inventory slots stack, count, find room and destroy items as Player and ItemSlotClass do", () => {
+		coc.charCreation.newGameGo();
+		const player = coc.player;
+		const { INCUBID: draft, SUCMILK: milk } = coc.consumables;
+		assert.deepEqual([player.itemSlots.filter((s: any) => s.unlocked).length, player.emptySlot(), draft.stackSize], [6, 0, 10],
+			"a new character has 6 open slots of 50, and a stack holds 10");
+		player.itemSlot(0).setItemAndQty(draft, 3);
+		player.itemSlot(1).setItemAndQty(milk, 1);
+		player.itemSlot(2).setItemAndQty(draft, 10);
+		assert.deepEqual([player.itemCount(draft), player.hasItem(draft, 13), player.hasItem(draft, 14)], [13, true, false]);
+		assert.deepEqual([player.roomInExistingStack(draft), player.roomInExistingStack(milk), player.emptySlot()], [0, 1, 3]);
+		assert.deepEqual([player.roomForItem(draft), player.roomForItem(milk)], [37, 39], "7 + 3 empty slots × 10; 9 + 30");
+		// destroyItems passes its Number count to removeMany(count:int): AS3 truncates 2.7 to 2, then the 0.7 left to 0.
+		assert.equal(player.destroyItems(draft, 2.7), false);
+		assert.deepEqual([player.itemSlot(0).quantity, player.itemSlot(2).quantity], [1, 10]);
+		assert.equal(player.destroyItems(draft, 5), true, "1 from slot 0, then 4 from slot 2");
+		assert.deepEqual([player.itemSlot(0).itype.isNothing, player.itemSlot(2).quantity, player.emptySlot(), player.roomInExistingStack(draft)], [true, 6, 0, 2]);
+		assert.equal(player.destroyItems(draft, 99), false, "it still takes the 6 there are");
+		assert.deepEqual([player.itemCount(draft), player.itemCount(milk)], [0, 1]);
+		player.itemSlot(1).removeOneItem();
+		assert.ok(player.itemSlot(1).itype.isNothing, "the last item out empties the slot");
+		const slot = player.itemSlot(0);
+		slot.setItemAndQty(draft, 4);
+		assert.deepEqual([slot.removeMany(-2), slot.removeMany(3), slot.removeMany(10), slot.itype.isNothing], [0, 3, 1, true],
+			"removeMany takes at most what the slot holds");
+		slot.setItemAndQty(draft, 4);
+		slot.unlocked = false;
+		assert.deepEqual([slot.quantity, player.emptySlot()], [0, 1], "locking a slot empties it, and emptySlot skips it");
+
+		// setWeapon returns what it replaced; Fists are the weapon slot's nothing.
+		const { FISTS } = game.WeaponLib;
+		const { PIPE } = coc.weapons;
+		assert.equal(player.setWeapon(PIPE, false), FISTS);
+		assert.equal(player.weapon, PIPE);
+		assert.equal(player.setWeapon(FISTS, false), PIPE);
+		assert.equal(player.weapon, FISTS);
+	});
+
+	test("a new champion beats an imp: fists hit twice, both sides lose what the text shows, and winning pays gems, XP and loot", (t) => {
+		// rand(n) is int(Math.random() × n): at 0.5 nobody misses or lands a critical, and the imp carries rand(5) + 5 = 7 gems.
+		t.mock.method(Math, "random", () => 0.5);
+		coc.charCreation.newGameGo();
+		coc.mainView.nameBox.text = "Tess";
+		for (const label of ["OK", "Woman", "Average", "Light", "Blonde", "Black", "Done", "Strength", "Yes"]) click(label);
+		const player = coc.player;
+		assert.equal(player.str, 18.75, "Strong's +0.5 str.mult: 15 training × (1.5 + 1) / 2");
+		for (const label of ["Fighting", "Yes", "REAL", "Start", "Skip Ingnam"]) click(label);
+		for (let i = 0; i < 5 && buttons()[0] === "Next"; i++) click("Next"); // her arrival in Mareth
+		assert.ok(player.hasPerk(game.PerkLib.JobWarrior), "a fighter's history makes her a warrior");
+		assert.deepEqual([buttons()[0], player.HP, player.maxHP(), player.gems, player.XP], ["Explore", 125, 125, 50, 0], "at camp");
+
+		const imp = new game.Imp();
+		assert.equal(imp.gems, 7);
+		game.SceneLib.combat.startCombatImmediateImpl(imp, false);
+		assert.ok(coc.inCombat);
+		assert.equal(coc.monster, imp);
+		const numbers = (s: string) => [...s.matchAll(/\((\d+)\)/g)].map((m) => Number(m[1]));
+		for (let round = 1; buttons().includes("Attack"); round++) {
+			assert.ok(round <= 3, "three rounds of punches fell an imp");
+			const impHP = imp.HP, playerHP = player.HP;
+			click("Attack");
+			const [mine, theirs] = text().split("You punch the imp! ")[1].split("The imp ");
+			// Unarmed, checkForElementalEnchantmentAndDoDamageMain deals a fist's damage twice, and doDamage shows each.
+			assert.deepEqual(numbers(mine), [30, 30], "with Math.random at 0.5, as the converted game computes it");
+			assert.equal(impHP - imp.HP, Math.min(60, impHP), "the imp loses what the text shows, down to 0");
+			if (imp.HP > 0) {
+				assert.deepEqual(numbers(theirs), [37], "the imp's claw, as the converted game computes it");
+				assert.equal(Math.round(playerHP - player.HP), 37, "she loses what the text shows");
+			}
+			click("Next");
+		}
+		assert.match(text(), /the imp collapses from his injuries/);
+		click("Leave");
+		assert.match(text(), new RegExp(`You grab 7 gems and ${imp.XP} XP from your victory\\.`));
+		assert.deepEqual([player.gems, player.XP, coc.inCombat], [57, imp.XP, false]);
+		assert.equal(player.itemCount(coc.consumables.INCUBID), 1, "the Incubi draft the imp dropped went to her pouch");
+		click("Next");
+		assert.equal(buttons()[0], "Explore", "back at camp");
+	});
 });

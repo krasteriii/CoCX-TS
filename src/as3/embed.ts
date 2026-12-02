@@ -75,12 +75,16 @@ export function embed(source: string, attributes: Readonly<Record<string, string
  * by default those of the classes loaded so far, or `files`, the list `convert` writes to embedded.ts, before the
  * classes load, as CoCLoader creates assets while its class loads. `read` gets a path in the upstream checkout and
  * returns the file's bytes; images are decoded by the browser, and fonts are given to it under their fontName for text
- * fields to use.
+ * fields to use. Without a browser to decode them, `read` can return an image's BitmapData instead, which is used as is.
  */
-export async function loadEmbeddedFiles(read: (path: string) => Promise<Uint8Array<ArrayBuffer>>,
+export async function loadEmbeddedFiles(read: (path: string) => Promise<Uint8Array<ArrayBuffer> | BitmapData>,
 	files: Iterable<[string, Readonly<Record<string, string>>]> = embeddedSources): Promise<void> {
 	await Promise.all([...files].map(async ([source, attributes]) => {
 		const bytes = await read(source);
+		if (bytes instanceof BitmapData) {
+			embeddedFiles.set(source, bytes);
+			return;
+		}
 		const kind = embedKind(source, attributes);
 		if (kind === "image") {
 			const image = await createImageBitmap(new Blob([bytes]));
