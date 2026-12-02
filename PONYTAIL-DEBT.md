@@ -62,7 +62,6 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 ## src/as3/flash/text.ts
 
 - [text.ts:140](https://github.com/krasteriii/CoCX-TS/blob/5518a4195e9d6a5f0a0f869aebf65cce76a896bd/src/as3/flash/text.ts#L140), htmlText drops `<img>`. ceiling: only ImageManager writes one, and only outside the REMOTE sandbox a served page is in. upgrade: draw it if the game runs from a file.
-- [text.ts:468](https://github.com/krasteriii/CoCX-TS/blob/5518a4195e9d6a5f0a0f869aebf65cce76a896bd/src/as3/flash/text.ts#L468), TextField has no borderColor or backgroundColor. upgrade: add them if a field needs other colours.
 
 ## src/as3/statics.ts
 
@@ -74,4 +73,4 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 - [xml.ts:283](https://github.com/krasteriii/CoCX-TS/blob/5518a4195e9d6a5f0a0f869aebf65cce76a896bd/src/as3/xml.ts#L283), XML output is never indented (AS3 pretty-prints by default). ceiling: upstream prints markup only in error messages. upgrade: indent if game code shows or saves XML text.
 - [xml.ts:303](https://github.com/krasteriii/CoCX-TS/blob/5518a4195e9d6a5f0a0f869aebf65cce76a896bd/src/as3/xml.ts#L303), `new XMLList(string)` doesn't parse its string. ceiling: upstream never calls it. upgrade: parse it if converted code does.
 
-**33 markers, none without a trigger.**
+**32 markers, none without a trigger.**

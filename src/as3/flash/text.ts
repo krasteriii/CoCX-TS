@@ -313,6 +313,8 @@ export class TextField extends InteractiveObject {
 	#password = false;
 	#border = false;
 	#background = false;
+	#borderColor = 0x000000;
+	#backgroundColor = 0xFFFFFF;
 	embedFonts = false;
 	antiAliasType = "normal";
 	#metrics: { width: number; height: number; lines: number } | null = null;
@@ -463,9 +465,8 @@ export class TextField extends InteractiveObject {
 	}
 
 	/**
-	 * Whether a 1-pixel border and a fill are drawn, in Flash's default black and white. As in AS3 any value counts by
+	 * Whether a 1-pixel border and a fill are drawn, in borderColor and backgroundColor. As in AS3 any value counts by
 	 * its truth: MainView sets `background` to a colour, which turns on the white its name box shows.
-	 * shortcut: no borderColor or backgroundColor, since upstream sets neither; add them if a field needs other colours.
 	 */
 	get border(): boolean { return this.#border; }
 	set border(value: boolean) {
@@ -476,6 +477,19 @@ export class TextField extends InteractiveObject {
 	get background(): boolean { return this.#background; }
 	set background(value: boolean) {
 		this.#background = Boolean(value);
+		this.#render();
+	}
+
+	/** The border's and fill's RGB colours, black and white by default, as in Flash, which keeps them while they're off. */
+	get borderColor(): number { return this.#borderColor; }
+	set borderColor(value: number) {
+		this.#borderColor = Number(value) & 0xFFFFFF;
+		this.#render();
+	}
+
+	get backgroundColor(): number { return this.#backgroundColor; }
+	set backgroundColor(value: number) {
+		this.#backgroundColor = Number(value) & 0xFFFFFF;
 		this.#render();
 	}
 
@@ -558,9 +572,9 @@ export class TextField extends InteractiveObject {
 		box.style.height = `${this.#height}px`;
 		box.style.pointerEvents = this.mouseEnabled ? "auto" : "none";
 		box.style.userSelect = this.#selectable ? "text" : "none";
-		box.style.background = this.#background ? "#FFFFFF" : "";
+		box.style.background = this.#background ? hex(this.#backgroundColor) : "";
 		// An outline drawn inside the box, so the border doesn't move the text or grow the box.
-		box.style.outline = this.#border ? "1px solid #000000" : "";
+		box.style.outline = this.#border ? `1px solid ${hex(this.#borderColor)}` : "";
 		box.style.outlineOffset = "-1px";
 		if (this.#type === TextFieldType.INPUT) this.#renderInput(box);
 		else {

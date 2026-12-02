@@ -22,6 +22,8 @@ package flash.text {
 		public var displayAsPassword:Boolean;
 		public var border:Boolean;
 		public var background:Boolean;
+		public var borderColor:uint;
+		public var backgroundColor:uint;
 		public var scrollV:int;
 		public var maxScrollV:int;
 		public native function setTextFormat(format:TextFormat, beginIndex:int = -1, endIndex:int = -1):void;

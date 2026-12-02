@@ -299,6 +299,15 @@ test("border and background exist, so UIUtils.setProperties sets them, and any v
 	assert.equal(tf.background, false);
 });
 
+test("borderColor and backgroundColor are RGB, black and white by default, and kept while the border and fill are off", () => {
+	const tf = new TextField();
+	assert.deepEqual([tf.borderColor, tf.backgroundColor], [0x000000, 0xffffff]);
+	tf.borderColor = 0xa37c17;
+	tf.backgroundColor = 0xff222222;
+	assert.deepEqual([tf.border, tf.background], [false, false]);
+	assert.deepEqual([tf.borderColor, tf.backgroundColor], [0xa37c17, 0x222222], "an alpha byte is dropped");
+});
+
 test("BitmapData keeps ARGB pixels, and copies, fills and draws as Flash does", () => {
 	const opaque = new BitmapData(4, 4, false, 0x80ff0000);
 	assert.equal(opaque.getPixel32(0, 0), 0xffff0000, "an opaque bitmap's alpha is always 0xFF");
