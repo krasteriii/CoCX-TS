@@ -1,6 +1,6 @@
 # Shortcut debt ledger
 
-Every `shortcut:` comment in the code, as of 2026-12-02 (commit `98aa4e9`, which the line links point at; text.ts's rows at `6978f0b`, where its `<li>` shortcut was paid off). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
+Every `shortcut:` comment in the code, as of 2026-12-02 (commit `98aa4e9`, which the line links point at, except rows changed since: text.ts's at `6978f0b`, where its `<li>` shortcut was paid off, and filters.ts's at `8f8c86a`, where its inner shadow was). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
 
 To regenerate, search for line comments and doc-comment lines alike:
 
@@ -55,7 +55,7 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 
 ## src/as3/flash/filters.ts
 
-- [filters.ts:36](https://github.com/krasteriii/CoCX-TS/blob/98aa4e902a1fcdee23a6b5d787e7365a03abe6da/src/as3/flash/filters.ts#L36), inner, knockout and hideObject shadows draw as a plain outer shadow. upgrade: none stated. `no-trigger`
+- [filters.ts:69](https://github.com/krasteriii/CoCX-TS/blob/8f8c86a2838c9007a4a7a13689f9d2ee7ee5e757/src/as3/flash/filters.ts#L69), knockout and hideObject shadows draw as a plain shadow. ceiling: upstream sets neither. upgrade: draw them if game code does.
 
 ## src/as3/flash/net.ts
 
@@ -76,4 +76,4 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 - [xml.ts:283](https://github.com/krasteriii/CoCX-TS/blob/98aa4e902a1fcdee23a6b5d787e7365a03abe6da/src/as3/xml.ts#L283), XML output is never indented (AS3 pretty-prints by default). upgrade: none stated. `no-trigger`
 - [xml.ts:303](https://github.com/krasteriii/CoCX-TS/blob/98aa4e902a1fcdee23a6b5d787e7365a03abe6da/src/as3/xml.ts#L303), `new XMLList(string)` doesn't parse its string. upgrade: none stated. `no-trigger`
 
-**35 markers, 22 with no trigger.**
+**35 markers, 21 with no trigger.**
