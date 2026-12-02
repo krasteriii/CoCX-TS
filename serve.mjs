@@ -11,9 +11,14 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 const port = Number(process.env.PORT ?? 5173);
 // URL prefix → folder, first match wins. Converted files import the AS3 helpers from build/converted/as3/, which are
 // src/as3/; upstream/ is the CoCX checkout the game was converted from, where game.html reads the files [Embed] names.
+// CoCLoader reads content/ and res/ next to the game before its embedded copies, so a mod can replace them; they're
+// upstream's, as for a SWF built in the checkout.
+const upstream = resolve(process.env.COCX_UPSTREAM ?? join(root, "upstream")) + sep;
 const mounts = [
 	["build/converted/as3/", join(root, "src", "as3") + sep],
-	["upstream/", resolve(process.env.COCX_UPSTREAM ?? join(root, "upstream")) + sep],
+	["upstream/", upstream],
+	["content/", join(upstream, "content") + sep],
+	["res/", join(upstream, "res") + sep],
 	["", root],
 ];
 const contentTypes = {
