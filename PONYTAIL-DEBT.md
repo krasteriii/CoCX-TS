@@ -1,6 +1,6 @@
 # Shortcut debt ledger
 
-Every `shortcut:` comment in the code, as of 2026-12-02 (commit `98aa4e9`, which the line links point at). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
+Every `shortcut:` comment in the code, as of 2026-12-02 (commit `98aa4e9`, which the line links point at; text.ts's rows at `6978f0b`, where its `<li>` shortcut was paid off). Each row: what was simplified, its ceiling, and when to upgrade it. `no-trigger` marks a shortcut whose comment says why it is safe today but not when to revisit it; most rest on "upstream doesn't do X".
 
 To regenerate, search for line comments and doc-comment lines alike:
 
@@ -63,8 +63,8 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 
 ## src/as3/flash/text.ts
 
-- [text.ts:134](https://github.com/krasteriii/CoCX-TS/blob/98aa4e902a1fcdee23a6b5d787e7365a03abe6da/src/as3/flash/text.ts#L134), htmlText drops `<img>`, and `<li>` gets no bullet. upgrade: none stated. `no-trigger`
-- [text.ts:459](https://github.com/krasteriii/CoCX-TS/blob/98aa4e902a1fcdee23a6b5d787e7365a03abe6da/src/as3/flash/text.ts#L459), TextField has no borderColor or backgroundColor. upgrade: add them if a field needs other colours.
+- [text.ts:140](https://github.com/krasteriii/CoCX-TS/blob/6978f0bd0d1e38e0bfca4addfae5c5f2d70ba8f0/src/as3/flash/text.ts#L140), htmlText drops `<img>`. ceiling: only ImageManager writes one, and only outside the REMOTE sandbox a served page is in. upgrade: draw it if the game runs from a file.
+- [text.ts:468](https://github.com/krasteriii/CoCX-TS/blob/6978f0bd0d1e38e0bfca4addfae5c5f2d70ba8f0/src/as3/flash/text.ts#L468), TextField has no borderColor or backgroundColor. upgrade: add them if a field needs other colours.
 
 ## src/as3/statics.ts
 
@@ -76,4 +76,4 @@ git grep -nE '(//|/[*]+|^\s*\*) ?(shortcut|ponytail):'
 - [xml.ts:283](https://github.com/krasteriii/CoCX-TS/blob/98aa4e902a1fcdee23a6b5d787e7365a03abe6da/src/as3/xml.ts#L283), XML output is never indented (AS3 pretty-prints by default). upgrade: none stated. `no-trigger`
 - [xml.ts:303](https://github.com/krasteriii/CoCX-TS/blob/98aa4e902a1fcdee23a6b5d787e7365a03abe6da/src/as3/xml.ts#L303), `new XMLList(string)` doesn't parse its string. upgrade: none stated. `no-trigger`
 
-**35 markers, 23 with no trigger.**
+**35 markers, 22 with no trigger.**
