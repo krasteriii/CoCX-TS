@@ -370,7 +370,10 @@ export class InteractiveObject extends DisplayObject {
 		this[CONTENT_POINTER]();
 	}
 
-	/** Lets the painted parts of this object, but not its children, take the mouse when it's mouseEnabled. */
+	/**
+	 * Lets the painted parts of this object, but not its children, take the mouse when it's mouseEnabled, as a
+	 * TextField's text does. A Sprite's drawing always takes it, for its nearest ancestor that's mouseEnabled.
+	 */
 	[CONTENT_POINTER](): void {}
 }
 
@@ -519,6 +522,8 @@ export class Graphics {
 	#line: LineStyle | null = null;
 	#bounds = new Rectangle();
 	#hasBounds = false;
+	/** The markup last put in the <svg>. */
+	#markup = "";
 
 	/** Created by Sprite and Shape, which pass themselves. */
 	constructor(owner: DisplayObject) {
@@ -676,17 +681,19 @@ export class Graphics {
 			return `<path d="${p.d}" ${fill} fill-rule="evenodd"${stroke}/>`;
 		});
 		// Only numbers and data: URLs this class wrote go in, so there's no markup from elsewhere.
-		svg.innerHTML = (defs.length ? `<defs>${defs.join("")}</defs>` : "") + paths.join("");
+		const markup = (defs.length ? `<defs>${defs.join("")}</defs>` : "") + paths.join("");
+		// Some of upstream's components redraw every frame without changing, as bit101's TextFieldVScroll does: its
+		// draw() sets its height, which asks for another draw. Flash shows that as nothing; replacing the paths each
+		// time makes them flicker and takes the pointer's hover and press off the element under it. So the paths are
+		// replaced only when the drawing changes.
+		if (markup === this.#markup) return;
+		this.#markup = markup;
+		svg.innerHTML = markup;
 	};
 }
 
 const graphicsIds = new WeakMap<Graphics, number>();
 let lastGraphicsId = 0;
-
-/** CSS pointer-events for an object's own painted parts. */
-function contentPointer(d: DisplayObject): string {
-	return !(d instanceof InteractiveObject) || d.mouseEnabled ? "visiblePainted" : "none";
-}
 
 export class Sprite extends DisplayObjectContainer {
 	readonly #graphics: Graphics;
@@ -695,10 +702,19 @@ export class Sprite extends DisplayObjectContainer {
 	#drag: { offset: Point; bounds: Rectangle | null } | null = null;
 	#dropTarget: DisplayObject | null = null;
 
+	/**
+	 * What a sprite draws takes the mouse even when mouseEnabled is false, and Stage.targetAt gives the event to its
+	 * nearest ancestor that does, as Flash does: a press on bit101's PushButton, whose drawn back and face don't take
+	 * the mouse, goes to the button. Its scroll bars' arrows are PushButtons.
+	 * shortcut: Flash would give the press to a sibling beneath that takes the mouse ahead of the parent; here the
+	 * drawing on top keeps it. Upstream's sprites that don't take the mouse are PushButton's back and face, which cover
+	 * nothing else of the button's, Label and Panel's mask, which draw nothing, and disabled bit101 components, of which
+	 * only ListItem draws, filling its own row. Walk document.elementsFromPoint in targetAt if one covers such a sibling.
+	 */
 	constructor() {
 		super();
 		this.#graphics = new Graphics(this);
-		this[CONTENT_POINTER]();
+		if (this.#graphics.element) this.#graphics.element.style.pointerEvents = "visiblePainted";
 	}
 
 	get graphics(): Graphics {
@@ -776,11 +792,6 @@ export class Sprite extends DisplayObjectContainer {
 		const child = super[HIT](stagePoint, skip);
 		if (child || !this.visible || this === skip) return child;
 		return this.#graphics.bounds.containsPoint(this.globalToLocal(stagePoint)) ? this : null;
-	}
-
-	override [CONTENT_POINTER](): void {
-		const svg = this.#graphics?.element;
-		if (svg) svg.style.pointerEvents = contentPointer(this);
 	}
 
 	#renderCursor(): void {
