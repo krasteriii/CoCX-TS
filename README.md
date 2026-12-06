@@ -19,13 +19,16 @@ npm run bundle       # build/bundle/, the converted game as a static site for te
 
 `serve.mjs` is a small dev server that strips the types from each `.ts` file when the browser requests it.
 
-`game.html`, which the server shows at `/`, runs the converted game. Convert it first (below), then start the server with `COCX_UPSTREAM` pointing at the upstream checkout, where the page reads the files `[Embed]` names. In PowerShell:
+`game.html`, which the server shows at `/`, runs the converted game. To play it, convert it from a checkout of [upstream CoCX](https://github.com/Ormael13/CoCX), then start the server:
 
 ```
-$env:COCX_UPSTREAM = "C:\path\to\CoCX"; npm run dev    # http://localhost:5173
+npm run convert -- convert C:\path\to\CoCX    # once, and again when upstream changes
+npm run dev                                    # then open http://localhost:5173
 ```
 
-The server serves the checkout at `upstream/`, or the repository's own `upstream/` folder if `COCX_UPSTREAM` isn't set. Converted files import the AS3 helpers from `build/converted/as3/`, which it serves from `src/as3/`. It also serves the checkout's `content/` and `res/` next to the page, as they'd be next to a SWF built in the checkout. `CoCLoader` reads `content/coc.xml`, the story file it includes, `res/icons.xml`, the icon sheets and the character view's files from there before falling back to its embedded copies, so a mod can replace them there.
+The page has to come from the server: opened as a file, the browser won't load the game's modules, and the page says so. If the game can't start, the page shows why and how to fix it, and the server prints the same when it starts.
+
+`convert` records the checkout in `build/converted/upstream.json`, and the server serves that checkout at `upstream/`, where the page reads the files `[Embed]` names. `COCX_UPSTREAM` overrides it; with neither, the server uses the repository's own `upstream/` folder. Converted files import the AS3 helpers from `build/converted/as3/`, which it serves from `src/as3/`. It also serves the checkout's `content/` and `res/` next to the page, as they'd be next to a SWF built in the checkout. `CoCLoader` reads `content/coc.xml`, the story file it includes, `res/icons.xml`, the icon sheets and the character view's files from there before falling back to its embedded copies, so a mod can replace them there.
 
 The converter reads a checkout of [upstream CoCX](https://github.com/Ormael13/CoCX):
 

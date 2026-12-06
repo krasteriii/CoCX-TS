@@ -6,25 +6,100 @@
 	<title>Corruption of Champions</title>
 	<style>
 		html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+		/* Over the stage until the game has started, so a page that can't start says why instead of staying black. */
+		#boot { position: fixed; inset: 0; z-index: 1; overflow: auto; box-sizing: border-box; padding: 2em; background: #000; color: #ccc; font: 16px/1.5 system-ui, sans-serif; }
+		#boot h1 { margin: 0 0 0.5em; color: #fff; font-size: 1.4em; }
+		#boot li { margin-bottom: 0.5em; }
+		#boot pre { color: #999; font: 13px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
 	</style>
 </head>
 <body>
+	<div id="boot">Loading the game…</div>
 	<!-- The converted game: run `npm run convert -- convert <upstream>` first. See README, "Running it". -->
 	<script type="module">
-		import { EMBEDDED_FILES } from "./build/converted/embedded.ts";
-		import { loadEmbeddedFiles } from "./build/converted/as3/embed.ts";
-		import { Stage } from "./build/converted/as3/flash/display.ts";
+		const boot = document.getElementById("boot");
 
-		// The [Embed] files before the game's classes, as a SWF has them built in: CoCLoader creates assets while it loads.
-		await loadEmbeddedFiles(async (path) => {
-			const response = await fetch(`upstream/${path}`);
-			if (!response.ok) throw new Error(`upstream/${path}: ${response.status} ${response.statusText}`);
-			return new Uint8Array(await response.arrayBuffer());
-		}, EMBEDDED_FILES);
-		// all.ts first among game modules: it sets the order they load in.
-		const { CoC } = await import("./build/converted/all.ts");
-		// CoC.as: [SWF(width="1420", height="800", backgroundColor="#000000")]
-		new Stage(1420, 800, document.body).createRoot(CoC);
+		/** Replaces the loading message with why the game didn't start: what to do first, then the error itself. */
+		function showFailure(title, advice, error) {
+			const heading = document.createElement("h1");
+			heading.textContent = title;
+			const list = document.createElement("ul");
+			for (const line of advice) list.append(Object.assign(document.createElement("li"), { textContent: line }));
+			boot.replaceChildren(heading, list);
+			if (error) boot.append(Object.assign(document.createElement("pre"), { textContent: error.stack ?? String(error) }));
+		}
+
+		/**
+		 * What to tell the tester when start() failed: a title and lines of advice, shown above the error itself.
+		 * `setup` is the dev server's own check from /__setup.json, { upstream, upstreamFrom, problems }, where problems
+		 * are lines that already say how to fix each one. It's null when no dev server answered: always in a bundle
+		 * (`npm run bundle`), which any web server serves as it is, and from source when the server has stopped or the
+		 * page came from another one. So the advice for null covers both.
+		 */
+		function explainFailure(error, setup) {
+			// The dev server checked the setup and knows what's wrong, with the fix for each.
+			if (setup?.problems.length) return { title: "The game isn't set up yet", advice: setup.problems };
+			const message = String(error?.message ?? error);
+			const missingFile = /^upstream\/(.+?): 404 /.exec(message)?.[1];
+			// Each browser words a module that didn't load differently: "Failed to fetch dynamically imported module",
+			// "error loading dynamically imported module", "Importing a module script failed".
+			const missingModule = /imported module|module script/i.test(message);
+			if ((missingFile || missingModule) && !setup) return { title: "Some of the game's files didn't load", advice: [
+				"Playing a downloaded bundle: unzip all of it again, then start it with play.cmd, or as its README.txt says.",
+				"Working from the source: in a terminal in this folder, run npm run dev and open http://localhost:5173/. Other web servers can't run the game from the source: it needs its TypeScript types stripped.",
+			] };
+			// The setup checks out but a file the game embeds is missing: a checkout from another version than the one converted.
+			if (missingFile) return { title: "A file the game needs is missing", advice: [
+				`The CoCX checkout at ${setup.upstream} has no ${missingFile}.`,
+				"It may be another version than the one the game was converted from. Convert again from it: npm run convert -- convert <path to your CoCX checkout>",
+			] };
+			return { title: "The game crashed while starting", advice: [
+				"This is probably a bug in the converted game.",
+				"Please report it with the text below. From a downloaded bundle, include its version.txt too.",
+			] };
+		}
+
+		// Imported in here rather than at the top of the script, so a missing file is an error this page can show:
+		// a static import that fails stops the whole script before any of it runs.
+		async function start() {
+			boot.textContent = "Loading the game's images and text…";
+			const { EMBEDDED_FILES } = await import("./build/converted/embedded.ts");
+			const { loadEmbeddedFiles } = await import("./build/converted/as3/embed.ts");
+			const { Stage } = await import("./build/converted/as3/flash/display.ts");
+			// The [Embed] files before the game's classes, as a SWF has them built in: CoCLoader creates assets while it loads.
+			await loadEmbeddedFiles(async (path) => {
+				const response = await fetch(`upstream/${path}`);
+				if (!response.ok) throw new Error(`upstream/${path}: ${response.status} ${response.statusText}`);
+				return new Uint8Array(await response.arrayBuffer());
+			}, EMBEDDED_FILES);
+			boot.textContent = "Loading the game's code…";
+			// all.ts first among game modules: it sets the order they load in.
+			const { CoC } = await import("./build/converted/all.ts");
+			// CoC.as: [SWF(width="1420", height="800", backgroundColor="#000000")]
+			new Stage(1420, 800, document.body).createRoot(CoC);
+		}
+
+		// Opened as a file, the browser refuses to load the game's modules: a bundle needs a web server, the source the dev server.
+		if (location.protocol === "file:") {
+			showFailure("Open the game through a web server", [
+				"This page was opened as a file, and browsers won't run the game from one.",
+				"Playing a downloaded bundle: double-click play.cmd in this folder, or start it as its README.txt says.",
+				"Working from the source: in a terminal in this folder, run npm run dev and open http://localhost:5173/.",
+			], null);
+		}
+		else {
+			try {
+				await start();
+				boot.remove();
+			}
+			catch (error) {
+				const setup = await fetch("/__setup.json").then((r) => r.json()).catch(() => null);
+				const { title, advice } = explainFailure(error, setup);
+				showFailure(title, advice, error);
+				// In the console too, where its stack links to the source.
+				throw error;
+			}
+		}
 	</script>
 </body>
 </html>
