@@ -11,6 +11,7 @@
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts converter/test/*.test.ts",
     "typecheck": "tsc",
     "dev": "node serve.mjs",
+    "start": "node serve.mjs",
     "convert": "node --disable-warning=ExperimentalWarning converter/cli.ts"
   },
   "devDependencies": {

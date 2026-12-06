@@ -11,13 +11,18 @@
  *       classes/Scenes/Places/Bazaar.as) into <dir> (default build/converted)
  *       and summarize what couldn't be converted. With no files given, it
  *       converts the files the game builds: those reachable from CoC.as.
- *       --all converts every file instead, including unused ones.
+ *       --all converts every file instead, including unused ones. A full
+ *       convert also records <upstream> in <dir>/upstream.json, where
+ *       serve.mjs finds the checkout to read [Embed] files from.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { ENTRY_POINT, loadUpstream } from "./corpus.ts";
 import { convertFile, EMBEDDED_FILES_MODULE, embeddedFilesModule, LOAD_ORDER_MODULE, loadOrderModule, type Converted } from "./emit.ts";
+
+/** Written next to the load order module: {"path": <absolute upstream checkout>}. serve.mjs reads it. */
+const UPSTREAM_RECORD = "upstream.json";
 
 function parseCommand(upstream: string): number {
 	const started = performance.now();
@@ -55,6 +60,8 @@ function convertCommand(upstream: string, args: string[]): number {
 		console.log(`Wrote ${join(out, LOAD_ORDER_MODULE)}, listing ${files.length} files in load order`);
 		// The files [Embed] names, which a page reads before it loads the game; see game.html.
 		writeFileSync(join(out, EMBEDDED_FILES_MODULE), embeddedFilesModule(corpus, files));
+		// The checkout these files came from, so serve.mjs reads the [Embed] files from it without being told again.
+		writeFileSync(join(out, UPSTREAM_RECORD), `${JSON.stringify({ path: resolve(upstream) }, null, "\t")}\n`);
 	}
 	const results: Converted[] = [];
 	const invalid: string[] = [];
