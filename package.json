@@ -8,6 +8,7 @@
     "node": ">=23.6"
   },
   "scripts": {
+    "bundle": "node --disable-warning=ExperimentalWarning converter/bundle.ts",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts converter/test/*.test.ts",
     "typecheck": "tsc",
     "dev": "node serve.mjs",

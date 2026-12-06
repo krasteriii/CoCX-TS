@@ -1,0 +1,64 @@
+name: Bundle
+
+# The converted game as a static site testers can play without Node or a CoCX checkout ("For testers" in the README),
+# kept as a workflow artifact. It isn't published anywhere: the game's content is Fenoxo's, used on upstream's terms
+# (see NOTICE). Run it by hand from the Actions tab for a bundle of another branch.
+on:
+  push:
+    branches: [main]
+  # A pull request that changes how the bundle is made gets one too, to check it and to play.
+  pull_request:
+    paths:
+      - .github/workflows/bundle.yml
+      - converter/bundle.ts
+      - bundle/**
+      - game.html
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One bundle of main at a time, so the step that deletes older bundles can't delete a newer one.
+concurrency:
+  group: bundle-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+      # The upstream commit ci.yml tests against (v0.9a.1022), all of it: the bundle needs classes/ to convert, the
+      # files the game embeds, and content/ and res/, which CoCLoader reads next to the page.
+      - uses: actions/checkout@v7
+        with:
+          repository: Ormael13/CoCX
+          ref: 1785eba56dd74490aa140638840758dd54bb3d41
+          path: upstream
+          fetch-depth: 1
+      # Converting and bundling need Node alone, not npm ci.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - run: npm run convert -- convert upstream
+      - run: npm run bundle -- upstream
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cocx-ts-bundle
+          path: build/bundle/
+          if-no-files-found: error
+          retention-days: 30
+      # Each bundle is about 30 MB of the repository's artifact storage, and testers need only the newest of main.
+      - name: Delete older bundles of main
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=cocx-ts-bundle" \
+            --jq ".artifacts[] | select(.workflow_run.head_branch == \"main\" and .workflow_run.id != $GITHUB_RUN_ID) | .id" |
+          while read -r id; do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done

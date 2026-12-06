@@ -5,6 +5,8 @@ CoCX by Fenoxo, Ormael, aimozg, Amygdala, Cmacleod42, Enterprise2001, Fake-Name,
 
 ## Running it
 
+**For testers:** the game comes ready to play, with no Node, CoCX checkout or converting. In the repository's Actions tab, open the newest run of the Bundle workflow on `main` and download `cocx-ts-bundle` from its artifacts. Unzip it, then on Windows double-click `play.cmd`, which opens the game in the browser. Elsewhere, run `python3 -m http.server 8420` in the folder and open http://localhost:8420/. The bundle's `README.txt` says the same. The rest of this section is for working on the converter.
+
 Needs Node.js 23.6 or newer. Node runs the `.ts` files directly by stripping the types, so there is no build step.
 
 ```
@@ -12,6 +14,7 @@ npm ci               # TypeScript, for type-checking only
 npm test             # converter and AS3-behaviour checks
 npm run typecheck    # tsc, no output files
 npm run dev          # http://localhost:5173, the converted game (below)
+npm run bundle       # build/bundle/, the converted game as a static site for testers (below)
 ```
 
 `serve.mjs` is a small dev server that strips the types from each `.ts` file when the browser requests it.
@@ -33,6 +36,8 @@ npm run convert -- convert <upstream> --all                # every file, unused 
 npm run convert -- convert <upstream> classes/Scenes/Places/Bazaar.as   # one file, with its diagnostics
 ```
 
+`npm run bundle -- <upstream>`, after `convert`, makes what testers play: `build/bundle/`, the converted game as a static site that any web server serves as it is. It does ahead of time what `serve.mjs` does on request, at the same URLs. It strips the types from the modules the page loads and names them `.js`, since static hosts serve `.ts` files as video, and it copies the upstream files the game reads. Give it the checkout the game was converted from; without one it uses the checkout `serve.mjs` would. The Bundle workflow builds one at the upstream commit CI tests against on each push to `main` and keeps the newest as an artifact. It isn't published anywhere: the game's content is Fenoxo's (see `NOTICE`).
+
 Tests that need upstream run only when `COCX_UPSTREAM` points at a checkout; CI fetches the pinned commit itself. Among them, `converter/test/game.test.ts` converts the game once and runs its core systems in Node: primary stats and their buffs, perks, status effects, stats saved and loaded through AMF3, cocks and `CockTypesEnum`, and `Utils`. Their expected values come from upstream's AS3, so a converter change that alters what the game computes fails there even when every file still converts. In PowerShell:
 
 ```
@@ -49,6 +54,8 @@ The game's own code isn't in this repository: `convert` writes it from the upstr
 | `src/as3/flash/`, `src/as3/mx/` | The Flash and Flex classes the display and input code uses, one module per package, written by hand from Adobe's documentation: the display list (`Sprite`, `Shape`, `MovieClip`, `Bitmap`, `BitmapData`, `Graphics`, `Stage`, `Loader`), `TextField` and its formats, Flash's events and `EventDispatcher`, `Point`, `Rectangle` and `Matrix`, `Timer`, `DropShadowFilter`, `Multitouch`, `URLLoader`, `FileReference`, AIR's `File` and `FileStream`, and Flex's `Tween` and easing functions. |
 | `src/as3/embed.ts` | `[Embed]` assets as Flex's asset classes, and `loadEmbeddedFiles`, which reads their files. |
 | `game.html` | Starts the converted game from `build/converted/`. |
+| `converter/bundle.ts` | `npm run bundle`: the converted game, its modules' types stripped, and the upstream files it reads, as a static site in `build/bundle/`. |
+| `bundle/` | What the bundle gets as it is: `README.txt` for testers, and `play.cmd`, which serves the game with the web server that comes with Windows and opens it. |
 | `test/` | Checks of the AS3 helpers and the hand-written Flash classes, and `saves/`, a save the Flash game wrote. |
 | `converter/` | The AS3-to-TypeScript converter and its tests. |
 

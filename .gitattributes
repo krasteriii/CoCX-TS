@@ -1,2 +1,4 @@
 # Save files are binary AMF3; line-ending conversion would corrupt them.
 *.coc binary
+# cmd.exe misreads some batch files with LF line endings.
+*.cmd text eol=crlf
