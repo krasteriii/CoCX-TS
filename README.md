@@ -35,7 +35,7 @@ The converter reads a checkout of [upstream CoCX](https://github.com/Ormael13/Co
 ```
 npm run convert -- parse <upstream>                        # parse every .as file, list failures
 npm run convert -- convert <upstream>                      # convert the files the game builds into build/converted/
-npm run convert -- convert <upstream> --all                # every file, unused ones included
+npm run convert -- convert <upstream> --all                # every file, unused ones included (the game still loads only what CoC.as reaches)
 npm run convert -- convert <upstream> classes/Scenes/Places/Bazaar.as   # one file, with its diagnostics
 ```
 
