@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ArgumentError, bindMethods, ByteArray, URLRequest } from "../src/as3/builtins.ts";
 import { embed, loadEmbeddedFiles } from "../src/as3/embed.ts";
-import { Bitmap, BitmapData, CSS_FILTER, DisplayObjectContainer, MovieClip, POINTER, Shape, Sprite, Stage } from "../src/as3/flash/display.ts";
+import { Bitmap, BitmapData, CLIP, CSS_FILTER, DisplayObjectContainer, MovieClip, POINTER, Shape, Sprite, Stage } from "../src/as3/flash/display.ts";
 import { Event, EventDispatcher, EventPhase, IOErrorEvent, MouseEvent, TimerEvent } from "../src/as3/flash/events.ts";
 import { File, FileMode, FileStream } from "../src/as3/flash/filesystem.ts";
 import { DropShadowFilter } from "../src/as3/flash/filters.ts";
@@ -145,6 +145,34 @@ test("positions, sizes and bounds come from what's drawn and the transforms abov
 	bmp.scaleY = 0.5;
 	assert.deepEqual([bmp.width, bmp.height], [30, 10]);
 	assert.deepEqual(new MovieClip().getBounds(null), new Rectangle());
+});
+
+test("a mask clips to what it's drawn, as it's redrawn and as either object moves", () => {
+	// bit101's Panel sets its content's mask before drawing it, then redraws it when the panel resizes.
+	const panel = new Sprite();
+	const mask = new Sprite();
+	const content = new Sprite();
+	panel.addChild(mask);
+	panel.addChild(content);
+	content.mask = mask;
+	assert.deepEqual(content[CLIP], new Rectangle(), "a mask with nothing drawn shows nothing");
+	const draw = (height: number) => {
+		mask.graphics.clear();
+		mask.graphics.beginFill(0xff0000);
+		mask.graphics.drawRect(0, 0, 200, height);
+		mask.graphics.endFill();
+	};
+	draw(100);
+	assert.deepEqual(content[CLIP], new Rectangle(0, 0, 200, 100), "the clip follows the mask's drawing");
+	draw(300);
+	assert.deepEqual(content[CLIP], new Rectangle(0, 0, 200, 300));
+	// ScrollPane scrolls by moving its content, which moves the clip the other way in the content's coordinates.
+	content.y = -40;
+	assert.deepEqual(content[CLIP], new Rectangle(0, 40, 200, 300));
+	mask.x = 10;
+	assert.deepEqual(content[CLIP], new Rectangle(10, 40, 200, 300));
+	content.mask = null;
+	assert.equal(content[CLIP], null);
 });
 
 test("Stage.createRoot puts the main class on the stage before its constructor runs, as Flash does", () => {

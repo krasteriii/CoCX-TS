@@ -85,6 +85,10 @@ export const POINTER: unique symbol = Symbol("pointer");
 export const CSS_FILTER: unique symbol = Symbol("css filter");
 /** An object's element, which its parent's element holds. */
 export const ELEMENT: unique symbol = Symbol("element");
+/** The rectangle an object's mask clips it to, in its own coordinates, or null without a mask. */
+export const CLIP: unique symbol = Symbol("clip");
+/** What Graphics calls when its owner's drawing changes. */
+const DRAWN: unique symbol = Symbol("drawn");
 
 interface DisplayState {
 	x: number;
@@ -101,6 +105,8 @@ interface DisplayState {
 	mask: DisplayObject | null;
 	/** The object this one masks. */
 	masking: DisplayObject | null;
+	/** The mask's bounds in this object's coordinates, as last worked out. */
+	clip: Rectangle | null;
 }
 
 let instances = 0;
@@ -131,7 +137,7 @@ export class DisplayObject extends EventDispatcher {
 		super();
 		this.#s = {
 			x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, alpha: 1, visible: true, name: `instance${++instances}`,
-			parent: null, stage: null, filters: [], mask: null, masking: null,
+			parent: null, stage: null, filters: [], mask: null, masking: null, clip: null,
 		};
 		this[ELEMENT] = hasPage() ? newElement(this) : null;
 	}
@@ -220,9 +226,14 @@ export class DisplayObject extends EventDispatcher {
 	}
 
 	/**
-	 * Only the part of this object inside the mask shows, and the mask itself doesn't.
+	 * Only the part of this object inside the mask shows, and the mask itself doesn't. As in Flash, what shows follows
+	 * the mask as it's drawn: bit101's Panel and StatOrbBar draw their masks after setting them, and redraw them to
+	 * resize the pane and fill the orb. It follows either object moving too, as ScrollPane scrolls its content.
 	 * shortcut: the visible part is the mask's bounds rather than its shape; upstream's masks are rectangles and
 	 * the circles of StatOrbBar's orbs, whose bounds clip the same bar. Clip to the shape if a mask is anything else.
+	 * shortcut: the clip doesn't follow the mask's children, or the masked object's ancestors moving apart from the
+	 * mask's; upstream's masks have no children and are siblings of what they mask. Follow those too if a mask gets
+	 * children or another parent.
 	 */
 	get mask(): DisplayObject | null { return this.#s.mask; }
 	set mask(value: DisplayObject | null) {
@@ -336,8 +347,21 @@ export class DisplayObject extends EventDispatcher {
 			const m = this.#matrix();
 			el.style.transform = `matrix(${m.a},${m.b},${m.c},${m.d},${m.tx},${m.ty})`;
 		}
+		// The clip is in the masked object's coordinates, so it moves when either object does.
 		const masked = this.#s.masking;
 		if (masked) masked.#renderClip();
+		if (this.#s.mask) this.#renderClip();
+	}
+
+	/** What Graphics calls when this object's drawing changes, which changes what it clips if it's a mask. */
+	[DRAWN](): void {
+		const masked = this.#s.masking;
+		if (masked) masked.#renderClip();
+	}
+
+	/** The rectangle this object's mask clips it to, in its own coordinates, or null without a mask. */
+	get [CLIP](): Rectangle | null {
+		return this.#s.clip?.clone() ?? null;
 	}
 
 	#renderVisibility(): void {
@@ -345,17 +369,12 @@ export class DisplayObject extends EventDispatcher {
 		if (el) el.style.visibility = this.#s.visible && !this.#s.masking ? "" : "hidden";
 	}
 
-	/** Clips this object's element to its mask's bounds, in this object's coordinates. */
+	/** Works out the clip from the mask's bounds, in this object's coordinates, and in a page clips the element to it. */
 	#renderClip(): void {
+		const r = this.#s.mask?.getBounds(this) ?? null;
+		this.#s.clip = r;
 		const el = this[ELEMENT];
-		if (!el) return;
-		const mask = this.#s.mask;
-		if (!mask) {
-			el.style.clipPath = "";
-			return;
-		}
-		const r = mask.getBounds(this);
-		el.style.clipPath = `polygon(${r.x}px ${r.y}px, ${r.right}px ${r.y}px, ${r.right}px ${r.bottom}px, ${r.x}px ${r.bottom}px)`;
+		if (el) el.style.clipPath = r ? `polygon(${r.x}px ${r.y}px, ${r.right}px ${r.y}px, ${r.right}px ${r.bottom}px, ${r.x}px ${r.bottom}px)` : "";
 	}
 }
 
@@ -653,6 +672,7 @@ export class Graphics {
 	}
 
 	#changed(): void {
+		this.#owner[DRAWN]();
 		if (this.#svg) later(this.#render);
 	}
 
