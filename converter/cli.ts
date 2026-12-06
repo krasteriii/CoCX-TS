@@ -11,7 +11,8 @@
  *       classes/Scenes/Places/Bazaar.as) into <dir> (default build/converted)
  *       and summarize what couldn't be converted. With no files given, it
  *       converts the files the game builds: those reachable from CoC.as.
- *       --all converts every file instead, including unused ones. A full
+ *       --all converts the unused files as well, but leaves them out of
+ *       all.ts, so the game still loads only what CoC.as reaches. A full
  *       convert also records <upstream> in <dir>/upstream.json, where
  *       serve.mjs finds the checkout to read [Embed] files from.
  */
@@ -48,18 +49,20 @@ function convertCommand(upstream: string, args: string[]): number {
 	const corpus = loadUpstream(upstream);
 	let files = [...corpus.files.values()];
 	if (only.length) files = only.map((p) => corpus.files.get(p) ?? fail(`No parsed file ${p}`));
-	else if (!all) {
-		const reachable = corpus.reachableFrom(ENTRY_POINT);
-		console.log(`${reachable.size} of ${files.length} parsed files are reachable from ${ENTRY_POINT}; the other ${files.length - reachable.size} are unused (--all includes them)`);
-		files = files.filter((f) => reachable.has(f));
-	}
-	if (!only.length) {
+	else {
+		// The game is what CoC.as reaches, as in a SWF, with --all too. The files it doesn't reach include unfinished
+		// ones the Flex compiler never sees, such as the MonsterSummons package, whose base class doesn't parse.
+		// Loading them would stop the game before it starts.
+		const game = corpus.reachableFrom(ENTRY_POINT);
+		const unused = files.length - game.size;
+		console.log(`${game.size} of ${files.length} parsed files are reachable from ${ENTRY_POINT}; the other ${unused} are unused (${all ? "converted too, but the game doesn't load them" : "--all converts them too"})`);
+		if (!all) files = files.filter((f) => game.has(f));
 		// Converted files import every game class through this module, which sets the load order.
 		mkdirSync(out, { recursive: true });
-		writeFileSync(join(out, LOAD_ORDER_MODULE), loadOrderModule(corpus, files));
-		console.log(`Wrote ${join(out, LOAD_ORDER_MODULE)}, listing ${files.length} files in load order`);
+		writeFileSync(join(out, LOAD_ORDER_MODULE), loadOrderModule(corpus, game));
+		console.log(`Wrote ${join(out, LOAD_ORDER_MODULE)}, listing ${game.size} files in load order`);
 		// The files [Embed] names, which a page reads before it loads the game; see game.html.
-		writeFileSync(join(out, EMBEDDED_FILES_MODULE), embeddedFilesModule(corpus, files));
+		writeFileSync(join(out, EMBEDDED_FILES_MODULE), embeddedFilesModule(corpus, game));
 		// The checkout these files came from, so serve.mjs reads the [Embed] files from it without being told again.
 		writeFileSync(join(out, UPSTREAM_RECORD), `${JSON.stringify({ path: resolve(upstream) }, null, "\t")}\n`);
 	}
