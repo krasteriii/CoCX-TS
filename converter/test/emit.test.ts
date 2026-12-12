@@ -1244,8 +1244,8 @@ test("flash.net.FileReference becomes the hand-written class, and saves a ByteAr
 	const end = bytes.position;
 	new FileReference().save(bytes, null);
 	assert.equal(bytes.position, end);
-	assert.equal(offered[1], "", "no name to offer, as Flash's dialog had none");
-	assert.equal(links[1].download, "Jay");
+	assert.equal(offered[1], "Jay.coc", "named after the character, as the AIR build names it");
+	assert.equal(links[1].download, "Jay.coc");
 	const copy = new ByteArray();
 	for (const b of await saved(1)) copy.writeByte(b);
 	copy.position = 0;
