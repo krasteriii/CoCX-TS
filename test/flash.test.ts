@@ -526,7 +526,8 @@ test("Saves' Save to File asks where to save, as Flash's dialog did: with showSa
 	try {
 		new FileReference().save(bytes, null);
 		await settled();
-		assert.deepEqual(asked, [undefined], "no name to offer, as Flash's dialog had none");
+		assert.deepEqual(asked, ["Jay.coc"], "named after the character, with .coc, as the AIR build names it");
+		assert.equal(bytes.position, bytes.length, "reading the name leaves the ByteArray where it was");
 		const copy = new ByteArray();
 		for (const b of new Uint8Array(await written[0].arrayBuffer())) copy.writeByte(b);
 		copy.position = 0;
@@ -548,17 +549,30 @@ test("Saves' Save to File asks where to save, as Flash's dialog did: with showSa
 		refusal = new DOMException("Must be handling a user gesture to show a file picker.", "SecurityError");
 		new FileReference().save(bytes, null);
 		await settled();
-		assert.deepEqual(downloads, [""], "a dialog that can't open downloads the file, under a name the browser picks");
+		assert.deepEqual(downloads, ["Jay.coc"], "a dialog that can't open downloads the file, under the character's name");
 
 		// Firefox and Safari, which have no picker, ask for the name with prompt().
 		delete (globalThis as any).showSaveFilePicker;
 		let typed: string | null = null;
 		(globalThis as any).prompt = () => typed;
 		new FileReference().save(bytes, null);
-		assert.deepEqual(downloads, [""], "Cancel saves nothing");
+		assert.deepEqual(downloads, ["Jay.coc"], "Cancel saves nothing");
 		typed = "";
 		new FileReference().save(bytes, null);
-		assert.deepEqual(downloads, ["", ""], "OK with no name still downloads, under a name the browser picks");
+		assert.deepEqual(downloads.slice(1), ["Jay.coc"], "OK with no name still downloads, under the character's name");
+		typed = "Jay before the lake";
+		new FileReference().save(bytes, null);
+		assert.equal(downloads[2], "Jay before the lake.coc", "a name typed without an extension gets .coc");
+		typed = "jay.sav";
+		new FileReference().save(bytes, null);
+		assert.equal(downloads[3], "jay.sav", "one typed with an extension keeps it");
+		new FileReference().save("let ExportedGamedata={}", null);
+		assert.equal(downloads[4], "jay.sav", "text isn't a save, so it gets no .coc");
+		const nameless = new ByteArray();
+		nameless.writeObject({ data: {} });
+		typed = "";
+		new FileReference().save(nameless, null);
+		assert.equal(downloads[5], "CoC.coc", "a save with no character name is CoC.coc");
 	}
 	finally {
 		delete (globalThis as any).document;
